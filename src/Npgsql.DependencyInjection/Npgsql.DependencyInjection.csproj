@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
+        <PackageId>YBNpgsql.DependencyInjection</PackageId>
         <Authors>Shay Rojansky</Authors>
+        <AssemblyName>YBNpgsql.DependencyInjection</AssemblyName>
         <!-- DbDataSource was introduced to .NET in net7.0. Before that Npgsql has its own built-in copy. -->
         <!-- This is why we have to build against both frameworks. -->
         <TargetFrameworks>net6.0;net8.0</TargetFrameworks>
