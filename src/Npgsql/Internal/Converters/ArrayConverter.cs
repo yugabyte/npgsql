@@ -6,10 +6,10 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
-using Npgsql.Util;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Util;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 abstract class ArrayConverter<T> : PgStreamingConverter<T> where T : notnull
 {

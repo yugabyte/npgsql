@@ -1,4 +1,4 @@
-using Npgsql.Internal.Postgres;
+using YBNpgsql.Internal.Postgres;
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -12,7 +12,7 @@ using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 enum FlushMode
 {

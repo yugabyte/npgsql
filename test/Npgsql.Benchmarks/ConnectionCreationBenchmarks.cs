@@ -3,7 +3,7 @@ using Microsoft.Data.SqlClient;
 
 // ReSharper disable UnusedMember.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 [OperationsPerSecond]
 public class ConnectionCreationBenchmarks

@@ -2,7 +2,7 @@ using AdoNet.Specification.Tests;
 using Xunit;
 using Xunit.Sdk;
 
-namespace Npgsql.Specification.Tests;
+namespace YBNpgsql.Specification.Tests;
 
 public sealed class NpgsqlCommandTests(NpgsqlDbFactoryFixture fixture) : CommandTestBase<NpgsqlDbFactoryFixture>(fixture)
 {

@@ -3,7 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 #pragma warning disable CS9113 // supportsTextFormat is no longer consulted by the converter — format registration is handled externally. Parameter retained for caller-source stability pending registration cleanup.
 sealed class StreamConverter(bool supportsTextFormat) : PgStreamingConverter<Stream>

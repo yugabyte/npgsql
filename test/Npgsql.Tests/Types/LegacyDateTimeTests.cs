@@ -1,11 +1,11 @@
 using System;
 using System.Data;
 using System.Threading.Tasks;
-using Npgsql.Internal.ResolverFactories;
+using YBNpgsql.Internal.ResolverFactories;
 using NUnit.Framework;
-using static Npgsql.Util.Statics;
+using static YBNpgsql.Util.Statics;
 
-namespace Npgsql.Tests.Types;
+namespace YBNpgsql.Tests.Types;
 
 [NonParallelizable]
 public class LegacyDateTimeTests : TestBase

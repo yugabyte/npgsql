@@ -1,13 +1,13 @@
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using static Npgsql.Util.Statics;
+using static YBNpgsql.Util.Statics;
 
-namespace Npgsql.Replication.Internal;
+namespace YBNpgsql.Replication.Internal;
 
 /// <summary>
 /// This API is for internal use and for implementing logical replication plugins.

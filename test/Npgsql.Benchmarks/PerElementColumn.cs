@@ -5,7 +5,7 @@ using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 [AttributeUsage(AttributeTargets.Class)]
 sealed class PerElementMeanAttribute() : ColumnConfigBaseAttribute(PerElementMean.Instance);

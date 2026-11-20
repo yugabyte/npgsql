@@ -2,7 +2,7 @@ using System.Threading.Tasks;
 using AdoNet.Specification.Tests;
 using Xunit;
 
-namespace Npgsql.Specification.Tests;
+namespace YBNpgsql.Specification.Tests;
 
 public sealed class NpgsqlDataReaderTests(NpgsqlSelectValueFixture fixture) : DataReaderTestBase<NpgsqlSelectValueFixture>(fixture)
 {

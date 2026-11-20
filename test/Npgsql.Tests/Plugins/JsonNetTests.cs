@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 // ReSharper disable AccessToModifiedClosure
 // ReSharper disable AccessToDisposedClosure
 
-namespace Npgsql.Tests.Plugins;
+namespace YBNpgsql.Tests.Plugins;
 
 /// <summary>
 /// Tests for the Npgsql.Json.NET mapping plugin

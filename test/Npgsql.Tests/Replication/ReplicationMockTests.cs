@@ -1,12 +1,12 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Replication;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 /// <summary>
 /// Tests replication connections against a mocked walsender. This covers server behavior that is hard or impossible to

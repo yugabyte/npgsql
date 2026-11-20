@@ -6,7 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 #pragma warning disable CS9113 // supportsTextFormat is no longer consulted by the converter — format registration is handled externally. Parameter retained for caller-source stability pending registration cleanup.
 abstract class ByteaConverters<T>(bool supportsTextFormat) : PgStreamingConverter<T>

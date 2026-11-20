@@ -5,7 +5,7 @@ This package is an Npgsql plugin which allows you to use the [NodaTime](https://
 To use the NodaTime plugin, add a dependency on this package and create a NpgsqlDataSource. Once this is done, you can use NodaTime types when interacting with PostgreSQL, just as you would use e.g. `DateTime`:
 
 ```csharp
-using Npgsql;
+using YBNpgsql;
 
 var dataSourceBuilder = new NpgsqlDataSourceBuilder(ConnectionString);
 

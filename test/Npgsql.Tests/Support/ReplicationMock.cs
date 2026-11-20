@@ -3,13 +3,13 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.BackendMessages;
-using Npgsql.Internal;
-using Npgsql.Internal.Postgres;
-using Npgsql.Replication;
-using NpgsqlTypes;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Replication;
+using YBNpgsqlTypes;
 
-namespace Npgsql.Tests.Support;
+namespace YBNpgsql.Tests.Support;
 
 /// <summary>
 /// Helpers for testing replication connections against <see cref="PgPostmasterMock"/>.

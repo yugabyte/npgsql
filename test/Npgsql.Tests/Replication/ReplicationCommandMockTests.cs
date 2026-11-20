@@ -2,13 +2,13 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Replication;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.Support.ReplicationMock;
+using static YBNpgsql.Tests.Support.ReplicationMock;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 /// <summary>
 /// Tests replication commands other than START_REPLICATION against a mocked walsender.

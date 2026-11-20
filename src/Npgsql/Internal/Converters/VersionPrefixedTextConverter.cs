@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 // Binary-only wrapper that prepends a single version byte to an inner text converter's payload.
 // The text wire path is registered directly to the inner converter — no version prefix involved —

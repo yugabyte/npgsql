@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using Npgsql.Internal.Postgres;
-using Npgsql.Properties;
-using NpgsqlTypes;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Properties;
+using YBNpgsqlTypes;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 delegate PgConcreteTypeInfo? DateTimeTypeInfoProviderDelegate<T>(
     DateTimeTypeInfoProvider<T> provider, ProviderValueContext context, T? value, ref object? writeState);

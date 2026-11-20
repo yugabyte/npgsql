@@ -2,9 +2,9 @@ using System;
 using System.Data;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using static Npgsql.Util.Statics;
+using static YBNpgsql.Util.Statics;
 
-namespace Npgsql.Tests.Types;
+namespace YBNpgsql.Tests.Types;
 
 [TestFixture(false)]
 #if DEBUG

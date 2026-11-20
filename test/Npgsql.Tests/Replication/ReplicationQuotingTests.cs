@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using Npgsql.Replication;
-using Npgsql.Replication.PgOutput;
-using Npgsql.Replication.PgOutput.Messages;
-using Npgsql.Replication.Internal;
-using Npgsql.Replication.TestDecoding;
+using YBNpgsql.Replication;
+using YBNpgsql.Replication.PgOutput;
+using YBNpgsql.Replication.PgOutput.Messages;
+using YBNpgsql.Replication.Internal;
+using YBNpgsql.Replication.TestDecoding;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 [TestFixture(typeof(LogicalReplicationConnection))]
 [TestFixture(typeof(PhysicalReplicationConnection))]
@@ -73,7 +73,7 @@ public class ReplicationSlotNameTests<TConnection> : SafeReplicationTestBase<TCo
             });
 
     static IAsyncEnumerator<ReplicationMessage> StartReplication(
-        TConnection connection, string slotName, NpgsqlTypes.NpgsqlLogSequenceNumber walLocation, CancellationToken cancellationToken)
+        TConnection connection, string slotName, YBNpgsqlTypes.NpgsqlLogSequenceNumber walLocation, CancellationToken cancellationToken)
         => IsPhysical
             ? ((PhysicalReplicationConnection)(ReplicationConnection)connection)
                 .StartReplication(new PhysicalReplicationSlot(slotName), walLocation, cancellationToken)

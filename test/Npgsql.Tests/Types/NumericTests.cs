@@ -5,7 +5,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using NUnit.Framework;
 
-namespace Npgsql.Tests.Types;
+namespace YBNpgsql.Tests.Types;
 
 public class NumericTests : TestBase
 {

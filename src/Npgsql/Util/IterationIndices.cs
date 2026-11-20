@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
-namespace Npgsql.Util;
+namespace YBNpgsql.Util;
 
 // Many array cannot be pooled until https://github.com/dotnet/runtime/issues/125325 is addressed.
 struct IterationIndices

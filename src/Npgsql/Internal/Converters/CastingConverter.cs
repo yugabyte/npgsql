@@ -3,10 +3,10 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
-using Npgsql.Util;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Util;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 /// A converter that adapts a boxed converter's results to an exact-type converter over T, wrapping the read/write
 /// paths through object to present a typed surface for a converter whose TypeToConvert is in a subtype relationship

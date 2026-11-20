@@ -4,7 +4,7 @@ using BenchmarkDotNet.Attributes;
 
 // ReSharper disable UnusedMember.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 [SuppressMessage("ReSharper", "AssignNullToNotNullAttribute")]
 [OperationsPerSecond]

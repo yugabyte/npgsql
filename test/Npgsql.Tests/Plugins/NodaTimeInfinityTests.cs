@@ -2,11 +2,11 @@ using System;
 using System.Data;
 using System.Threading.Tasks;
 using NodaTime;
-using Npgsql.Util;
-using NpgsqlTypes;
+using YBNpgsql.Util;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 
-namespace Npgsql.Tests.Plugins;
+namespace YBNpgsql.Tests.Plugins;
 
 [TestFixture(false)]
 #if DEBUG

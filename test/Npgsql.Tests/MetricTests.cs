@@ -7,7 +7,7 @@ using NUnit.Framework;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class MetricTests : TestBase
 {

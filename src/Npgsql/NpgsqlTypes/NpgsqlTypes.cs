@@ -9,7 +9,7 @@ using System.Text;
 #pragma warning disable 1591
 
 // ReSharper disable once CheckNamespace
-namespace NpgsqlTypes;
+namespace YBNpgsqlTypes;
 
 /// <summary>
 /// Represents a PostgreSQL point type.

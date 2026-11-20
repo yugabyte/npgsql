@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Configures Npgsql logging

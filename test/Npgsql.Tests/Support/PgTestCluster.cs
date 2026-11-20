@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 
-namespace Npgsql.Tests.Support;
+namespace YBNpgsql.Tests.Support;
 
 /// <summary>
 /// A throwaway PostgreSQL cluster, created with the PostgreSQL binaries in the directory that the

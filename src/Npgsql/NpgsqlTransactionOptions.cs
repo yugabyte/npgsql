@@ -1,6 +1,6 @@
 using System;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 #pragma warning disable RS0016
 

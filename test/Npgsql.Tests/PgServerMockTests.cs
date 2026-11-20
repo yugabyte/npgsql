@@ -1,9 +1,9 @@
 using System;
 using System.Threading.Tasks;
-using Npgsql.Tests.Support;
+using YBNpgsql.Tests.Support;
 using NUnit.Framework;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 /// <summary>
 /// Tests how <see cref="PgServerMock"/> frames the messages it reads and writes.

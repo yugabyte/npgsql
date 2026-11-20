@@ -1,10 +1,10 @@
-using Npgsql.Internal;
-using Npgsql.Internal.Converters;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Converters;
 using System.Collections.Generic;
 using System.Text;
 using BenchmarkDotNet.Attributes;
 
-namespace Npgsql.Benchmarks.TypeHandlers;
+namespace YBNpgsql.Benchmarks.TypeHandlers;
 
 [Config(typeof(Config))]
 public class Text() : TypeHandlerBenchmarks<string>(TextConverter.CreateStringConverter())

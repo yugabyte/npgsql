@@ -5,7 +5,7 @@ This package is an Npgsql plugin which allows you to interact with spatial data 
 To use the NetTopologySuite plugin, add a dependency on this package and create a NpgsqlDataSource.
 
 ```csharp
-using Npgsql;
+using YBNpgsql;
 using NetTopologySuite.Geometries;
 
 var dataSourceBuilder = new NpgsqlDataSourceBuilder(ConnectionString);

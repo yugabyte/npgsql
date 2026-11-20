@@ -2,11 +2,11 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using NodaTime;
-using Npgsql.Internal;
-using Npgsql.NodaTime.Properties;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.NodaTime.Properties;
+using YBNpgsqlTypes;
 
-namespace Npgsql.NodaTime.Internal;
+namespace YBNpgsql.NodaTime.Internal;
 
 public class DateIntervalConverter(
     PgConverter<NpgsqlRange<MaybeInfiniteLocalDate>> readRangeConverter,

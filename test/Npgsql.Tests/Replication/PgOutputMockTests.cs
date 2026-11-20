@@ -2,15 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Replication;
-using Npgsql.Replication.PgOutput;
-using Npgsql.Replication.PgOutput.Messages;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsql.Replication.PgOutput;
+using YBNpgsql.Replication.PgOutput.Messages;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.Support.PgOutputMessageBuilder;
+using static YBNpgsql.Tests.Support.PgOutputMessageBuilder;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 /// <summary>
 /// Tests the pgoutput decoding against a mocked walsender, for messages that are hard to get from a real server.

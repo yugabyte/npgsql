@@ -7,13 +7,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal.Postgres;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 using NUnit.Framework.Constraints;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public abstract class TestBase
 {

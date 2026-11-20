@@ -2,10 +2,10 @@ using System;
 using System.Buffers.Binary;
 using System.IO;
 using System.Text;
-using Npgsql.Replication;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsqlTypes;
 
-namespace Npgsql.Tests.Support;
+namespace YBNpgsql.Tests.Support;
 
 /// <summary>
 /// Builds pgoutput messages (logical replication protocol), i.e. the payloads of the XLogData messages a walsender sends,

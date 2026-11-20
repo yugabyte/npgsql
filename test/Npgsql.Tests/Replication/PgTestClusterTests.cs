@@ -1,8 +1,8 @@
 using System.Threading.Tasks;
-using Npgsql.Tests.Support;
+using YBNpgsql.Tests.Support;
 using NUnit.Framework;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 /// <summary>
 /// Smoke test for <see cref="PgTestCluster"/>, which only runs when NPGSQL_TEST_PG_BIN is set.

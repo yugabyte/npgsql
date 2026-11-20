@@ -1,8 +1,8 @@
-using Npgsql.Util;
+using YBNpgsql.Util;
 using NUnit.Framework;
 using System.Text;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 class QuotingTests
 {

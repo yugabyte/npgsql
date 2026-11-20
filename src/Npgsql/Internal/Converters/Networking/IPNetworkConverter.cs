@@ -2,7 +2,7 @@ using System;
 using System.Net;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class IPNetworkConverter : PgBufferedConverter<IPNetwork>
 {

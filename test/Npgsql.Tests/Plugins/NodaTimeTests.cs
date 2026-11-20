@@ -2,15 +2,15 @@ using System;
 using System.Data;
 using System.Threading.Tasks;
 using NodaTime;
-using Npgsql.NodaTime.Properties;
-using NpgsqlTypes;
+using YBNpgsql.NodaTime.Properties;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
 // ReSharper disable AccessToModifiedClosure
 // ReSharper disable AccessToDisposedClosure
 
-namespace Npgsql.Tests.Plugins;
+namespace YBNpgsql.Tests.Plugins;
 
 public class NodaTimeTests : TestBase, IDisposable
 {

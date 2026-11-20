@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 // ReSharper disable UnusedMember.Global
 // ReSharper disable MemberCanBePrivate.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 [OperationsPerSecond]
 public class ConnectionOpenCloseBenchmarks

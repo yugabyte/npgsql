@@ -1,9 +1,9 @@
 using System;
 using BenchmarkDotNet.Attributes;
-using Npgsql.Internal;
-using Npgsql.Internal.Postgres;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 // Mirrors NpgsqlBinaryImporter's per-row inner loop on a single column —
 // TypedValue=, ResolveTypeInfo, Bind, Write — against a no-flush in-memory PgWriter so the substrate

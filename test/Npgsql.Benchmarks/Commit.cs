@@ -2,7 +2,7 @@ using BenchmarkDotNet.Attributes;
 
 // ReSharper disable AssignNullToNotNullAttribute.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 [OperationsPerSecond]
 public class Commit
