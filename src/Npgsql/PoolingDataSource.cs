@@ -226,6 +226,10 @@ class PoolingDataSource : NpgsqlDataSource
         if (connector is null)
             return false;
 
+        // A stale entry: someone else already took this connector out of the pool, and it may be in use.
+        if (Interlocked.CompareExchange(ref connector.IdleInPool, 0, 1) != 1)
+            return false;
+
         // Only decrement when the connector has a value.
         Interlocked.Decrement(ref _idleCount);
 
@@ -342,6 +346,7 @@ class PoolingDataSource : NpgsqlDataSource
         }
 
         // Statement order is important since we have synchronous completions on the channel.
+        Volatile.Write(ref connector.IdleInPool, 1);
         Interlocked.Increment(ref _idleCount);
         var written = IdleConnectorWriter.TryWrite(connector);
         Debug.Assert(written);

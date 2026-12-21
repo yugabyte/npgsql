@@ -76,50 +76,37 @@ sealed class YBPoolingWrapperDataSource: PoolingDataSource
         return connector;
     }
 
+    // A connector returned here is listed twice: in base's idle channel (which Get, Clear and pruning read) and in
+    // connStringToIdleConnectorsMap (which TryGetIdleConnector below reads). Whichever path takes it first claims it
+    // through NpgsqlConnector.IdleInPool in CheckIdleConnector; the entry left in the other structure is stale and is
+    // skipped. Without that claim, Clear() (run by NpgsqlConnector.Break when a node goes down) or pruning closed
+    // connectors that had already been handed out from the map, and the next use of their connection threw
+    // "connection is in state Open but connector is in state Closed".
     internal override bool TryGetIdleConnector(NpgsqlConnectionStringBuilder originalConnString, [NotNullWhen(true)] out NpgsqlConnector? connector)
-
     {
         connector = null;
 
-        // Try to get the array for this conn string
         if (!connStringToIdleConnectorsMap.TryGetValue(originalConnString, out var connectors))
             return false;
 
-        // Fast scan for the first non-null, *idle* connector
-        // (assuming "idle" means connector.State == Idle or similar)
         lock (lockObject)
         {
             for (var i = 0; i < connectors.Length; i++)
             {
                 var c = connectors[i];
-                if (c is null)
-                    continue;  // skip nulls quickly
-
-                // A connector can be closed while it sits here (its server went down and
-                // the connection broke); handing it out fails with "connection is in state
-                // Open but connector is in state Closed".
-                if (c.State is ConnectorState.Closed or ConnectorState.Broken)
-                {
-                    Interlocked.CompareExchange(ref connectors[i], null, c);
+                if (c is null || Interlocked.CompareExchange(ref connectors[i], null, c) != c)
                     continue;
-                }
 
-                if (CheckIdleConnector(c))
-                {
-                    connector = c;
-                    for (var j = 0; j < MaxConnections; j++)
-                        if (Interlocked.CompareExchange(ref connectors[j], null, connector) == connector)
-                            break;
-                    connStringToIdleConnectorsMap[originalConnString] = connectors;
-                    if (connStringToConnectorsMap.TryGetValue(originalConnString, out  var list))
-                    {
-                        for (var j = 0; j < MaxConnections; j++)
-                            if (Interlocked.CompareExchange(ref list[j], connector, null) == null)
-                                break;
-                        connStringToConnectorsMap[originalConnString] = list;
-                    }
-                    return true;
-                }
+                // False for a stale entry, or for a connector that broke or expired while idle (closed here).
+                if (!CheckIdleConnector(c))
+                    continue;
+
+                connector = c;
+                var rented = connStringToConnectorsMap.GetOrAdd(originalConnString, _ => new NpgsqlConnector?[MaxConnections]);
+                for (var j = 0; j < MaxConnections; j++)
+                    if (Interlocked.CompareExchange(ref rented[j], connector, null) == null)
+                        break;
+                return true;
             }
         }
 
@@ -128,54 +115,38 @@ sealed class YBPoolingWrapperDataSource: PoolingDataSource
 
     internal override void Return(NpgsqlConnector connector)
     {
-        var flag = 0;
+        NpgsqlConnectionStringBuilder? connString = null;
         lock (lockObject)
         {
-            foreach (var connStringToConnectors in connStringToConnectorsMap)
+            foreach (var kv in connStringToConnectorsMap)
             {
-                for (var i = 0; i < connStringToConnectors.Value.Length; i++)
+                var rented = kv.Value;
+                for (var i = 0; i < rented.Length; i++)
                 {
-                    if (connStringToConnectors.Value[i] == null)
-                        continue;
-                    if (ReferenceEquals(connStringToConnectors.Value[i], connector))
+                    if (ReferenceEquals(rented[i], connector) &&
+                        Interlocked.CompareExchange(ref rented[i], null, connector) == connector)
                     {
-
-                        if (connStringToConnectorsMap.TryGetValue(connStringToConnectors.Key, out var connectorslist))
-                        {
-                            for (var j = 0; j < MaxConnections; j++)
-                                if (Interlocked.CompareExchange(ref connectorslist[j], null, connector) == connector)
-                                    break;
-                            connStringToConnectorsMap[connStringToConnectors.Key] = connectorslist;
-
-                        }
-                        if (connStringToIdleConnectorsMap.TryGetValue(connStringToConnectors.Key, out  var list))
-                        {
-                            for (var j = 0; j < MaxConnections; j++)
-                                if (Interlocked.CompareExchange(ref list[j], connector, null) == null)
-                                    break;
-                            connStringToIdleConnectorsMap[connStringToConnectors.Key] = list;
-                        }
-                        else
-                        {
-                            list = new NpgsqlConnector[MaxConnections];
-                            for (var j = 0; j < MaxConnections; j++)
-                                if (Interlocked.CompareExchange(ref list[j], connector, null) == null)
-                                    break;
-                            connStringToIdleConnectorsMap[connStringToConnectors.Key] = list;
-                        }
-
-                        flag = 1;
+                        connString = kv.Key;
                         break;
                     }
                 }
-                if (flag == 1)
+                if (connString is not null)
                     break;
             }
         }
 
+        // Either makes the connector idle (IdleInPool = 1, written to the idle channel) or closes it.
         base.Return(connector);
 
+        if (connString is null || Volatile.Read(ref connector.IdleInPool) != 1)
+            return;
+
+        lock (lockObject)
+        {
+            var idle = connStringToIdleConnectorsMap.GetOrAdd(connString, _ => new NpgsqlConnector?[MaxConnections]);
+            for (var j = 0; j < MaxConnections; j++)
+                if (Interlocked.CompareExchange(ref idle[j], connector, null) == null)
+                    break;
+        }
     }
-
-
 }
