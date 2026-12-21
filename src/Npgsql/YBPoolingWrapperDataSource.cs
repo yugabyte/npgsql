@@ -95,6 +95,15 @@ sealed class YBPoolingWrapperDataSource: PoolingDataSource
                 if (c is null)
                     continue;  // skip nulls quickly
 
+                // A connector can be closed while it sits here (its server went down and
+                // the connection broke); handing it out fails with "connection is in state
+                // Open but connector is in state Closed".
+                if (c.State is ConnectorState.Closed or ConnectorState.Broken)
+                {
+                    Interlocked.CompareExchange(ref connectors[i], null, c);
+                    continue;
+                }
+
                 if (CheckIdleConnector(c))
                 {
                     connector = c;
