@@ -33,6 +33,16 @@ public class YBTestUtils
         return argument.TrimEnd() + " --tserver_flags " + CmTserverFlags;
     }
 
+    // Behind Connection Manager a connection gets a backend (the worker connection
+    // VerifyOn counts) only when it runs a statement; as superuser it then keeps it.
+    protected static void UseOnCm(NpgsqlConnection conn)
+    {
+        if (!EnableCm)
+            return;
+        using var cmd = new NpgsqlCommand("SELECT 1", conn);
+        cmd.ExecuteScalar();
+    }
+
     public void ExecuteShellCommand(string argument, string message)
     {
         var arguments = YbdbPath + WithCm(argument);
