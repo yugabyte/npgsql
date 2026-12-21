@@ -56,6 +56,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
 
         NpgsqlConnection conn = new NpgsqlConnection(connString);
         conn.Open();
+        UseOnCm(conn);
 
         await VerifyOn("127.0.0.1", 1);
 
@@ -75,6 +76,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
 
         NpgsqlConnection conn = new NpgsqlConnection(connString);
         conn.Open();
+        UseOnCm(conn);
 
         await VerifyOn("127.0.0.1", 1);
 
@@ -97,6 +99,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
                 {
                     NpgsqlConnection conn = new NpgsqlConnection(connString);
                     conn.Open();
+                    UseOnCm(conn);
                     conns.Add(conn);
                 }
 
