@@ -186,16 +186,16 @@ CREATE DOMAIN {domainType} AS TEXT");
         Assert.That(numericArrayRow["CreateParameters"], Is.EqualTo("precision, scale"));
 
         var intRangeRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("int4range"));
-        Assert.That(intRangeRow["DataType"], Does.StartWith("NpgsqlTypes.NpgsqlRange`1[[System.Int32"));
+        Assert.That(intRangeRow["DataType"], Does.StartWith(typeof(NpgsqlRange<>).FullName + "[[System.Int32"));
         Assert.That(intRangeRow["ProviderDbType"], Is.EqualTo((int)(NpgsqlDbType.Integer | NpgsqlDbType.Range)));
         Assert.That(intRangeRow["OID"], Is.EqualTo(3904));
 
         var enumRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + enumType));
-        Assert.That(enumRow["DataType"], Is.EqualTo("Npgsql.Tests.SchemaTests+TestEnum"));
+        Assert.That(enumRow["DataType"], Is.EqualTo(typeof(TestEnum).FullName));
         Assert.That(enumRow["ProviderDbType"], Is.SameAs(DBNull.Value));
 
         var compositeRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + compositeType));
-        Assert.That(compositeRow["DataType"], Is.EqualTo("Npgsql.Tests.SchemaTests+TestComposite"));
+        Assert.That(compositeRow["DataType"], Is.EqualTo(typeof(TestComposite).FullName));
         Assert.That(compositeRow["ProviderDbType"], Is.SameAs(DBNull.Value));
 
         var domainRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + domainType));

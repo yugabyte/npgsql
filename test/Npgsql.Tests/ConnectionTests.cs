@@ -393,22 +393,23 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
 
     #region ConnectionString - Host
 
-    [TestCase("127.0.0.1", ExpectedResult = new [] { "127.0.0.1:5432" })]
+    // Hosts without a port get the fork's default port, 5433.
+    [TestCase("127.0.0.1", ExpectedResult = new [] { "127.0.0.1:5433" })]
     [TestCase("127.0.0.1:5432", ExpectedResult = new [] { "127.0.0.1:5432" })]
-    [TestCase("::1", ExpectedResult = new [] { "::1:5432" })]
-    [TestCase("[::1]", ExpectedResult = new [] { "[::1]:5432" })]
+    [TestCase("::1", ExpectedResult = new [] { "::1:5433" })]
+    [TestCase("[::1]", ExpectedResult = new [] { "[::1]:5433" })]
     [TestCase("[::1]:5432", ExpectedResult = new [] { "[::1]:5432" })]
-    [TestCase("localhost", ExpectedResult = new [] { "localhost:5432" })]
+    [TestCase("localhost", ExpectedResult = new [] { "localhost:5433" })]
     [TestCase("localhost:5432", ExpectedResult = new [] { "localhost:5432" })]
     [TestCase("127.0.0.1,127.0.0.1:5432,::1,[::1],[::1]:5432,localhost,localhost:5432",
         ExpectedResult = new []
         {
+            "127.0.0.1:5433",
             "127.0.0.1:5432",
-            "127.0.0.1:5432",
-            "::1:5432",
+            "::1:5433",
+            "[::1]:5433",
             "[::1]:5432",
-            "[::1]:5432",
-            "localhost:5432",
+            "localhost:5433",
             "localhost:5432"
         })]
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3802")]
