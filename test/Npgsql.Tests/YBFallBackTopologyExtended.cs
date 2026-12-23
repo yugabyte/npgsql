@@ -49,6 +49,7 @@ public class YBFallBackTopologyExtended : YBFallbackTopolgyTests
         for (var i = 0; i < numConnections; i++) {
             NpgsqlConnection conn = new NpgsqlConnection(connStringBuilder + tkValue);
             conn.Open();
+            UseOnCm(conn);
             connections.Add(conn);
         }
         Console.WriteLine("Created " + numConnections + " connections");
