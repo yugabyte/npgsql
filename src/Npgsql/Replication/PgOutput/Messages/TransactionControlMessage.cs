@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using YBNpgsqlTypes;
 
 namespace YBNpgsql.Replication.PgOutput.Messages;

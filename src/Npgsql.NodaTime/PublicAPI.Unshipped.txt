@@ -1,2 +1,1 @@
-﻿#nullable enable
-static YBNpgsql.NpgsqlNodaTimeExtensions.UseNodaTime<TMapper>(this TMapper mapper) -> TMapper
+#nullable enable

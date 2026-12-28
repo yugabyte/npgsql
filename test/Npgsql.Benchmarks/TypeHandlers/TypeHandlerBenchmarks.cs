@@ -1,14 +1,13 @@
-﻿using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Diagnosers;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using YBNpgsql.Internal;
-
-#nullable disable
 
 namespace YBNpgsql.Benchmarks.TypeHandlers;
 
@@ -37,58 +36,80 @@ public abstract class TypeHandlerBenchmarks<T>
         public override void Write(byte[] buffer, int offset, int count) { }
     }
 
-    readonly PgConverter _converter;
+    readonly PgConverter<T> _converter;
     readonly PgReader _reader;
     readonly PgWriter _writer;
     readonly NpgsqlWriteBuffer _writeBuffer;
     readonly NpgsqlReadBuffer _readBuffer;
     readonly BufferRequirements _binaryRequirements;
 
-    T _value;
-    Size _elementSize;
+    T? _value;
+    PgValueBinding _valueBinding;
+    PgFieldBinding _fieldBinding;
 
-    protected TypeHandlerBenchmarks(PgConverter handler)
+    protected TypeHandlerBenchmarks(PgConverter<T> handler)
     {
         var stream = new EndlessStream();
-        _converter = handler ?? throw new ArgumentNullException(nameof(handler));
-        _readBuffer = new NpgsqlReadBuffer(null, stream, null, NpgsqlReadBuffer.MinimumSize, NpgsqlWriteBuffer.UTF8Encoding, NpgsqlWriteBuffer.RelaxedUTF8Encoding);
-        _writeBuffer =  new NpgsqlWriteBuffer(null, stream, null, NpgsqlWriteBuffer.MinimumSize, NpgsqlWriteBuffer.UTF8Encoding);
+        _converter = (PgConverter<T>)handler ?? throw new ArgumentNullException(nameof(handler));
+        _readBuffer = new NpgsqlReadBuffer(null, stream, null, NpgsqlReadBuffer.DefaultSize, NpgsqlWriteBuffer.UTF8Encoding, NpgsqlWriteBuffer.RelaxedUTF8Encoding);
+        _writeBuffer = new NpgsqlWriteBuffer(null, stream, null, NpgsqlWriteBuffer.DefaultSize, NpgsqlWriteBuffer.UTF8Encoding) { MessageLengthValidation = false };
         _reader = new PgReader(_readBuffer);
-        _writer = new PgWriter(new NpgsqlBufferWriter(_writeBuffer));
-        _writer.Init(new PostgresMinimalDatabaseInfo());
-        _converter.CanConvert(DataFormat.Binary, out _binaryRequirements);
+        _writer = _writeBuffer.GetWriter(new PostgresMinimalDatabaseInfo(), FlushMode.Blocking);
+        _binaryRequirements = _converter.GetDescriptor(new() { ConversionContext = PgConversionContext.Empty }).BufferRequirements;
     }
 
-    public IEnumerable<T> Values() => ValuesOverride();
+    public IEnumerable<T?> Values() => ValuesOverride();
 
-    protected virtual IEnumerable<T> ValuesOverride() => [default(T)];
+    protected virtual IEnumerable<T?> ValuesOverride() => [default];
 
-    [ParamsSource(nameof(Values))]
+    [ParamsSource(nameof(Values)), MaybeNull]
     public T Value
     {
         get => _value;
         set
         {
-            _value = value;
-            object state = null;
-            var size = _elementSize = _converter.GetSizeAsObject(new(DataFormat.Binary, _binaryRequirements.Write), value, ref state);
-            var current = new ValueMetadata { Format = DataFormat.Binary, BufferRequirement = _binaryRequirements.Write, Size = size, WriteState = state };
-            _writer.BeginWrite(async: false, current, CancellationToken.None).GetAwaiter().GetResult();
-            _converter.WriteAsObject(_writer, value);
-            Buffer.BlockCopy(_writeBuffer.Buffer, 0, _readBuffer.Buffer, 0, size.Value);
+            // Workaround for https://github.com/dotnet/BenchmarkDotNet/issues/3049
+            if (default(T) is null && value is null)
+                return;
 
-            _writer.Commit(size.Value);
-            _readBuffer.FilledBytes = size.Value;
-            _writeBuffer.WritePosition = 0;
+            if (_reader.Initialized)
+            {
+                // Prevent Commit from calling Skip, which would cause us to try and use the null connector.
+                _readBuffer.ReadPosition += _reader.CurrentRemaining;
+                _reader.Commit();
+            }
+
+            _value = value;
+            object? writeState = null;
+            var size = _converter.IsDbNull(value, writeState) ? null : (Size?)_converter.Bind(BindContext.CreateUnchecked(DataFormat.Binary, _binaryRequirements.Write, _binaryRequirements.IsBindOptional), value, ref writeState);
+            _valueBinding = new PgValueBinding(DataFormat.Binary, _binaryRequirements.Write, size, writeState, _converter);
+
+            if (!_valueBinding.IsDbNullBinding)
+            {
+                _writer.StartWrite(async: false, _valueBinding, CancellationToken.None).GetAwaiter().GetResult();
+                _converter.Write(_writer, value!);
+                _writer.EndWrite(_valueBinding.Size.Value);
+
+                Buffer.BlockCopy(_writeBuffer.Buffer, 0, _readBuffer.Buffer, 0, _writeBuffer.WritePosition);
+                _readBuffer.AddBytesToRead(_writeBuffer.WritePosition);
+                _readBuffer.ReadPosition = 0;
+                _writeBuffer.WritePosition = 0;
+
+                _reader.Init(_valueBinding.DataFormat, _valueBinding.Size.Value.GetValueOrDefault());
+                _fieldBinding = new PgFieldBinding(DataFormat.Binary, _binaryRequirements.Read, _converter);
+            }
         }
     }
 
     [Benchmark]
     public T Read()
     {
-        _readBuffer.ReadPosition = sizeof(int);
-        _reader.StartRead(_binaryRequirements.Read);
-        var value = ((PgConverter<T>)_converter).Read(_reader);
+        if (_valueBinding.IsDbNullBinding)
+            return default!;
+
+        _readBuffer.ReadPosition = 0;
+        _reader.StartRead(_fieldBinding);
+        var value = _converter.Read(_reader);
         _reader.EndRead();
         return value;
     }
@@ -96,9 +117,12 @@ public abstract class TypeHandlerBenchmarks<T>
     [Benchmark]
     public void Write()
     {
-        _writeBuffer.WritePosition = 0;
-        var current = new ValueMetadata { Format = DataFormat.Binary, BufferRequirement = _binaryRequirements.Write, Size = _elementSize, WriteState = null };
-        _writer.BeginWrite(async: false, current, CancellationToken.None).GetAwaiter().GetResult();
-        ((PgConverter<T>)_converter).Write(_writer, _value);
+        if (_valueBinding.IsDbNullBinding)
+            return;
+
+        _writer.RefreshBuffer();
+        _writer.StartWrite(async: false, _valueBinding, CancellationToken.None).GetAwaiter().GetResult();
+        _converter.Write(_writer, Value!);
+        _writer.EndWrite(_valueBinding.Size.GetValueOrDefault());
     }
 }

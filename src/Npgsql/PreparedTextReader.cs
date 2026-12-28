@@ -1,23 +1,20 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using YBNpgsql.Internal;
 
 namespace YBNpgsql;
 
 sealed class PreparedTextReader : TextReader
 {
     string _str = null!;
-    NpgsqlReadBuffer.ColumnStream _stream = null!;
 
     int _position;
     bool _disposed;
 
-    public void Init(string str, NpgsqlReadBuffer.ColumnStream stream)
+    public void Init(string str)
     {
         _str = str;
-        _stream = stream;
         _disposed = false;
         _position = 0;
     }
@@ -57,17 +54,12 @@ sealed class PreparedTextReader : TextReader
 
     public override int Read(char[] buffer, int index, int count)
     {
-        if (buffer == null)
-        {
-            throw new ArgumentNullException(nameof(buffer));
-        }
-        if (index < 0 || count < 0)
-        {
-            throw new ArgumentOutOfRangeException(index < 0 ? nameof(index) : nameof(count));
-        }
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
         if (buffer.Length - index < count)
         {
-            throw new ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
+            ThrowHelper.ThrowArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
         }
 
         return Read(buffer.AsSpan(index, count));
@@ -95,10 +87,7 @@ sealed class PreparedTextReader : TextReader
     public override Task<string> ReadToEndAsync() => Task.FromResult(ReadToEnd());
 
     void CheckDisposed()
-    {
-        if (_disposed || _stream.IsDisposed)
-            ThrowHelper.ThrowObjectDisposedException(nameof(PreparedTextReader));
-    }
+        => ObjectDisposedException.ThrowIf(_disposed, this);
 
     public void Restart()
     {
@@ -108,12 +97,9 @@ sealed class PreparedTextReader : TextReader
 
     protected override void Dispose(bool disposing)
     {
-        base.Dispose(disposing);
-
         if (disposing)
-        {
             _disposed = true;
-            _stream.Dispose();
-        }
+
+        base.Dispose(disposing);
     }
 }

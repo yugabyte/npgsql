@@ -1,7 +1,6 @@
-﻿using System;
+using System;
 using System.Data;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using YBNpgsql.Internal;
@@ -16,21 +15,19 @@ namespace YBNpgsql;
 /// <typeparam name="T">The type of the value that will be stored in the parameter.</typeparam>
 public sealed class NpgsqlParameter<T> : NpgsqlParameter
 {
-    T? _typedValue;
-
     /// <summary>
     /// Gets or sets the strongly-typed value of the parameter.
     /// </summary>
     public T? TypedValue
     {
-        get => _typedValue;
+        get;
         set
         {
             if (typeof(T) == typeof(object) && ShouldResetObjectTypeInfo(value))
                 ResetTypeInfo();
             else
-                ResetBindingInfo();
-            _typedValue = value;
+                DisposeBindingState();
+            field = value;
         }
     }
 
@@ -81,51 +78,26 @@ public sealed class NpgsqlParameter<T> : NpgsqlParameter
 
     #endregion Constructors
 
-    private protected override PgConverterResolution ResolveConverter(PgTypeInfo typeInfo)
+    private protected override PgConcreteTypeInfo MakeConcreteForTypedValue(PgTypeInfo typeInfo, out object? providerWriteState)
+        => typeInfo.MakeConcreteForValue(
+            new() { NestedObjectDbNullHandling = ParameterDbNullHandling },
+            TypedValue,
+            out providerWriteState);
+
+    private protected override PgValueBinding BindTypedValue(PgConcreteTypeInfo concrete, object? providerWriteState, DataFormat? formatPreference)
+        => concrete.BindParameterValue(TypedValue, providerWriteState, ParameterDbNullHandling, formatPreference);
+
+    private protected override ValueTask WriteTypedValue(bool async, PgConverter converter, PgWriter writer, CancellationToken cancellationToken)
     {
-        if (typeof(T) == typeof(object) || TypeInfo!.IsBoxing)
-            return base.ResolveConverter(typeInfo);
-
-        _asObject = false;
-        return typeInfo.GetResolution(TypedValue);
-    }
-
-    // We ignore allowNullReference, it's just there to control the base implementation.
-    private protected override void BindCore(DataFormat? formatPreference, bool allowNullReference = false)
-    {
-        if (_asObject)
-        {
-            // If we're object typed we should not support null.
-            base.BindCore(formatPreference, typeof(T) != typeof(object));
-            return;
-        }
-
-        var value = TypedValue;
-        if (TypeInfo!.Bind(Converter!.UnsafeDowncast<T>(), value, out var size, out _writeState, out var dataFormat, formatPreference) is { } info)
-        {
-            WriteSize = size;
-            _bufferRequirement = info.BufferRequirement;
-        }
-        else
-        {
-            WriteSize = -1;
-            _bufferRequirement = default;
-        }
-
-        Format = dataFormat;
-    }
-
-    private protected override ValueTask WriteValue(bool async, PgWriter writer, CancellationToken cancellationToken)
-    {
-        if (_asObject)
-            return base.WriteValue(async, writer, cancellationToken);
-
+        Debug.Assert(TypedValue is not null);
         if (async)
-            return Converter!.UnsafeDowncast<T>().WriteAsync(writer, TypedValue!, cancellationToken);
-
-        Converter!.UnsafeDowncast<T>().Write(writer, TypedValue!);
-        return new();
+            return converter.WriteAsync(writer, TypedValue, cancellationToken);
+        converter.Write(writer, TypedValue);
+        return new ValueTask();
     }
+
+    private protected override void SetOutputTypedValue(NpgsqlDataReader reader, int ordinal)
+        => TypedValue = reader.GetFieldValue<T>(ordinal);
 
     private protected override NpgsqlParameter CloneCore() =>
         // use fields instead of properties
@@ -135,6 +107,7 @@ public sealed class NpgsqlParameter<T> : NpgsqlParameter
             _precision = _precision,
             _scale = _scale,
             _size = _size,
+            _dbType = _dbType,
             _npgsqlDbType = _npgsqlDbType,
             _dataTypeName = _dataTypeName,
             Direction = Direction,

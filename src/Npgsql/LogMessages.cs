@@ -27,12 +27,6 @@ static partial class LogMessages
     internal static partial void OpenedConnection(ILogger logger, string Host, int Port, string Database, string ConnectionString, int ConnectorId);
 
     [LoggerMessage(
-        EventId = NpgsqlEventId.OpenedConnection,
-        Level = LogLevel.Debug,
-        Message = "Opened multiplexing connection to {Host}:{Port}/{Database}")]
-    internal static partial void OpenedMultiplexingConnection(ILogger logger, string Host, int Port, string Database, string ConnectionString);
-
-    [LoggerMessage(
         EventId = NpgsqlEventId.ClosingConnection,
         Level = LogLevel.Trace,
         Message = "Closing connection to {Host}:{Port}/{Database}...")]
@@ -43,12 +37,6 @@ static partial class LogMessages
         Level = LogLevel.Debug,
         Message = "Closed connection to {Host}:{Port}/{Database}")]
     internal static partial void ClosedConnection(ILogger logger, string Host, int Port, string Database, string ConnectionString, int ConnectorId);
-
-    [LoggerMessage(
-        EventId = NpgsqlEventId.ClosedConnection,
-        Level = LogLevel.Debug,
-        Message = "Closed multiplexing connection to {Host}:{Port}/{Database}")]
-    internal static partial void ClosedMultiplexingConnection(ILogger logger, string Host, int Port, string Database, string ConnectionString);
 
     [LoggerMessage(
         EventId = NpgsqlEventId.OpeningPhysicalConnection,
@@ -135,12 +123,6 @@ static partial class LogMessages
     internal static partial void ExceptionWhenClosingPhysicalConnection(ILogger logger, int ConnectorId, Exception exception);
 
     [LoggerMessage(
-        EventId = NpgsqlEventId.ExceptionWhenOpeningConnectionForMultiplexing,
-        Level = LogLevel.Error,
-        Message = "Exception opening a connection for multiplexing")]
-    internal static partial void ExceptionWhenOpeningConnectionForMultiplexing(ILogger logger, Exception exception);
-
-    [LoggerMessage(
         Level = LogLevel.Trace,
         Message = "Start user action")]
     internal static partial void StartUserAction(ILogger logger, int ConnectorId);
@@ -180,7 +162,7 @@ static partial class LogMessages
         Level = LogLevel.Debug,
         Message = "Executing batch: {BatchCommands}",
         SkipEnabledCheck = true)]
-    internal static partial void ExecutingBatchWithParameters(ILogger logger, (string CommandText, object[] Parameters)[] BatchCommands, int ConnectorId);
+    internal static partial void ExecutingBatchWithParameters(ILogger logger, (string CommandText, IEnumerable<object> Parameters)[] BatchCommands, int ConnectorId);
 
     [LoggerMessage(
         EventId = NpgsqlEventId.CommandExecutionCompleted,
@@ -209,7 +191,7 @@ static partial class LogMessages
         Message = "Batch execution completed (duration={DurationMs}ms): {BatchCommands}",
         SkipEnabledCheck = true)]
     internal static partial void BatchExecutionCompletedWithParameters(
-        ILogger logger, (string CommandText, object[] Parameters)[] BatchCommands, long DurationMs, int ConnectorId);
+        ILogger logger, (string CommandText, IEnumerable<object> Parameters)[] BatchCommands, long DurationMs, int ConnectorId);
 
     [LoggerMessage(
         EventId = NpgsqlEventId.CancellingCommand,
@@ -253,12 +235,6 @@ static partial class LogMessages
         Level = LogLevel.Debug,
         Message = "Deriving Parameters for query: {CommandText}")]
     internal static partial void DerivingParameters(ILogger logger, string CommandText, int ConnectorId);
-
-    [LoggerMessage(
-        EventId = NpgsqlEventId.ExceptionWhenWritingMultiplexedCommands,
-        Level = LogLevel.Error,
-        Message = "Exception while writing multiplexed commands")]
-    internal static partial void ExceptionWhenWritingMultiplexedCommands(ILogger logger, int ConnectorId, Exception exception);
 
     [LoggerMessage(
         Level = LogLevel.Trace,

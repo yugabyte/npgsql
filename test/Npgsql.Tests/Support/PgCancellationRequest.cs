@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using YBNpgsql.Internal;
 
 namespace YBNpgsql.Tests.Support;

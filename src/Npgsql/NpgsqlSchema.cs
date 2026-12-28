@@ -19,8 +19,7 @@ static class NpgsqlSchema
 {
     public static Task<DataTable> GetSchema(bool async, NpgsqlConnection conn, string? collectionName, string?[]? restrictions, CancellationToken cancellationToken = default)
     {
-        if (collectionName is null)
-            throw new ArgumentNullException(nameof(collectionName));
+        ArgumentNullException.ThrowIfNull(collectionName);
         if (collectionName.Length == 0)
             throw new ArgumentException("Collection name cannot be empty.", nameof(collectionName));
 
@@ -759,7 +758,8 @@ FROM pg_constraint c
 
     static DataTable GetDataTypes(NpgsqlConnection conn)
     {
-        using var _ = conn.StartTemporaryBindingScope(out var connector);
+        conn.CheckReady();
+        var connector = conn.Connector!;
 
         var table = new DataTable("DataTypes");
 
@@ -789,7 +789,6 @@ FROM pg_constraint c
 
         // Npgsql-specific
         table.Columns.Add("OID", typeof(uint));
-
 
         // TODO: Support type name restriction
         try

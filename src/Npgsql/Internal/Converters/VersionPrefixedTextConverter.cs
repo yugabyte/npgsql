@@ -1,19 +1,47 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace YBNpgsql.Internal.Converters;
 
-sealed class VersionPrefixedTextConverter<T>(byte versionPrefix, PgConverter<T> textConverter)
-    : PgStreamingConverter<T>(textConverter.DbNullPredicateKind is DbNullPredicate.Custom)
+// Binary-only wrapper that prepends a single version byte to an inner text converter's payload.
+// The text wire path is registered directly to the inner converter — no version prefix involved —
+// so this wrapper exists only on the binary slot.
+sealed class VersionPrefixedTextConverter<T> : PgStreamingConverter<T>
 {
-    BufferRequirements _innerRequirements;
+    readonly byte _versionPrefix;
+    readonly PgConverter<T> _textConverter;
+    // Null when the inner's descriptor is not invariant — cached requirements would be stale across
+    // contexts, so resolution is deferred to per-operation entry via ResolveInnerRequirements with the
+    // runtime PgConversionContext supplied by the carrier (reader/writer/BindContext/DescriptorContext).
+    readonly BufferRequirements? _innerRequirements;
 
-    protected override bool IsDbNullValue(T? value, ref object? writeState) => textConverter.IsDbNull(value, ref writeState);
+    public VersionPrefixedTextConverter(byte versionPrefix, PgConverter<T> textConverter)
+    {
+        _versionPrefix = versionPrefix;
+        _textConverter = textConverter;
+        HandleDbNull = textConverter.HandleDbNull;
+        var innerDescriptor = textConverter.GetDescriptor(new() { ConversionContext = PgConversionContext.Empty });
+        if (innerDescriptor.IsInvariant)
+            _innerRequirements = innerDescriptor.BufferRequirements;
+    }
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-        => VersionPrefixedTextConverter.CanConvert(textConverter, format, out _innerRequirements, out bufferRequirements);
+    bool InnerIsInvariant => _innerRequirements is not null;
+
+    BufferRequirements ResolveInnerRequirements(PgConversionContext context)
+        => _innerRequirements ?? _textConverter.GetDescriptor(
+            new() { ConversionContext = context }).BufferRequirements;
+
+    protected override bool IsDbNullValue(T? value, object? writeState) => _textConverter.IsDbNull(value, writeState);
+
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+    {
+        var innerReqs = ResolveInnerRequirements(context.ConversionContext);
+        var combined = innerReqs.Combine(sizeof(byte));
+        return InnerIsInvariant
+            ? ConverterDescriptor.Invariant with { BufferRequirements = combined }
+            : new ConverterDescriptor { BufferRequirements = combined };
+    }
 
     public override T Read(PgReader reader)
         => Read(async: false, reader, CancellationToken.None).Result;
@@ -21,77 +49,46 @@ sealed class VersionPrefixedTextConverter<T>(byte versionPrefix, PgConverter<T> 
     public override ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
         => Read(async: true, reader, cancellationToken);
 
-    public override Size GetSize(SizeContext context, [DisallowNull]T value, ref object? writeState)
-        => textConverter.GetSize(context, value, ref writeState).Combine(context.Format is DataFormat.Binary ? sizeof(byte) : 0);
+    protected override Size BindValue(in BindContext context, T value, ref object? writeState)
+    {
+        var innerContext = BindContext.CreateNested(context, ResolveInnerRequirements(context.ConversionContext));
+        return _textConverter.Bind(innerContext, value, ref writeState).Combine(sizeof(byte));
+    }
 
-    public override void Write(PgWriter writer, [DisallowNull]T value)
+    public override void Write(PgWriter writer, T value)
         => Write(async: false, writer, value, CancellationToken.None).GetAwaiter().GetResult();
 
-    public override ValueTask WriteAsync(PgWriter writer, [DisallowNull]T value, CancellationToken cancellationToken = default)
+    public override ValueTask WriteAsync(PgWriter writer, T value, CancellationToken cancellationToken = default)
         => Write(async: true, writer, value, cancellationToken);
 
     async ValueTask<T> Read(bool async, PgReader reader, CancellationToken cancellationToken)
     {
-        await VersionPrefixedTextConverter.ReadVersion(async, versionPrefix, reader, _innerRequirements.Read, cancellationToken).ConfigureAwait(false);
-        return async ? await textConverter.ReadAsync(reader, cancellationToken).ConfigureAwait(false) : textConverter.Read(reader);
-    }
-
-    async ValueTask Write(bool async, PgWriter writer, [DisallowNull]T value, CancellationToken cancellationToken)
-    {
-        await VersionPrefixedTextConverter.WriteVersion(async, versionPrefix, writer, cancellationToken).ConfigureAwait(false);
-        if (async)
-            await textConverter.WriteAsync(writer, value, cancellationToken).ConfigureAwait(false);
-        else
-            textConverter.Write(writer, value);
-    }
-}
-
-static class VersionPrefixedTextConverter
-{
-    public static async ValueTask WriteVersion(bool async, byte version, PgWriter writer, CancellationToken cancellationToken)
-    {
-        if (writer.Current.Format is not DataFormat.Binary)
-            return;
-
-        if (writer.ShouldFlush(sizeof(byte)))
-            await writer.Flush(async, cancellationToken).ConfigureAwait(false);
-        writer.WriteByte(version);
-    }
-
-    public static async ValueTask ReadVersion(bool async, byte expectedVersion, PgReader reader, Size textConverterReadRequirement, CancellationToken cancellationToken)
-    {
-        if (reader.Current.Format is not DataFormat.Binary)
-            return;
-
         if (!reader.IsResumed)
         {
             if (reader.ShouldBuffer(sizeof(byte)))
                 await reader.Buffer(async, sizeof(byte), cancellationToken).ConfigureAwait(false);
 
             var actualVersion = reader.ReadByte();
-            if (actualVersion != expectedVersion)
+            if (actualVersion != _versionPrefix)
                 throw new InvalidCastException($"Unknown wire format version: {actualVersion}");
         }
 
-        // No need for a nested read, all text converters will read CurrentRemaining bytes.
-        // We only need to buffer data if we're binary, otherwise the caller would have had to do so
-        // as we directly expose the underlying text converter requirements for the text data format.
-        await reader.Buffer(async, textConverterReadRequirement, cancellationToken).ConfigureAwait(false);
+        var byteCount = BufferRequirements.GetMinimumBufferByteCount(ResolveInnerRequirements(reader.ConversionContext).Read, reader.CurrentRemaining);
+        if (reader.ShouldBuffer(byteCount))
+            await reader.Buffer(async, byteCount, cancellationToken).ConfigureAwait(false);
+
+        return async ? await _textConverter.ReadAsync(reader, cancellationToken).ConfigureAwait(false) : _textConverter.Read(reader);
     }
 
-    public static bool CanConvert(PgConverter textConverter, DataFormat format, out BufferRequirements textConverterRequirements, out BufferRequirements bufferRequirements)
+    async ValueTask Write(bool async, PgWriter writer, T value, CancellationToken cancellationToken)
     {
-        var success = textConverter.CanConvert(format, out textConverterRequirements);
-        if (!success)
-        {
-            bufferRequirements = default;
-            return false;
-        }
-        if (textConverter.CanConvert(format is DataFormat.Binary ? DataFormat.Text : DataFormat.Binary, out var otherRequirements) && otherRequirements != textConverterRequirements)
-            throw new InvalidOperationException("Text converter should have identical requirements for text and binary formats.");
+        if (writer.ShouldFlush(sizeof(byte)))
+            await writer.Flush(async, cancellationToken).ConfigureAwait(false);
+        writer.WriteByte(_versionPrefix);
 
-        bufferRequirements = format is DataFormat.Binary ? textConverterRequirements.Combine(sizeof(byte)) : textConverterRequirements;
-
-        return success;
+        if (async)
+            await _textConverter.WriteAsync(writer, value, cancellationToken).ConfigureAwait(false);
+        else
+            _textConverter.Write(writer, value);
     }
 }

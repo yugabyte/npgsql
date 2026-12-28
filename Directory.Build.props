@@ -1,6 +1,6 @@
-﻿<Project>
+<Project>
   <PropertyGroup>
-    <VersionPrefix>9.0.2.2</VersionPrefix>
+    <VersionPrefix>11.0.0.1</VersionPrefix>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Nullable>enable</Nullable>
@@ -10,7 +10,7 @@
     <SignAssembly>true</SignAssembly>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
-    <Copyright>Copyright 2025 © The YugabyteDB Development Team</Copyright>
+    <Copyright>Copyright 2026 © The YugabyteDB Development Team</Copyright>
     <Company>YugabyteDB</Company>
     <PackageLicenseExpression>PostgreSQL</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/yugabyte/npgsql</PackageProjectUrl>

@@ -31,7 +31,7 @@ sealed partial class NodaTimeTypeInfoResolverFactory
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options,
                         new IntervalConverter(
-                            CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options))),
+                            CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options), options.EnableDateTimeInfinityConversions)),
                 isDefault: true);
             mappings.AddStructType<NpgsqlRange<Instant>>(TimestampTzRangeDataTypeName,
                 static (options, mapping, _) => mapping.CreateInfo(options,
@@ -54,6 +54,7 @@ sealed partial class NodaTimeTypeInfoResolverFactory
             mappings.AddType<DateInterval>(DateRangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, new DateIntervalConverter(
+                        CreateRangeConverter(new MaybeInfiniteLocalDateConverter(), options),
                         CreateRangeConverter(new LocalDateConverter(options.EnableDateTimeInfinityConversions), options),
                         options.EnableDateTimeInfinityConversions)), isDefault: true);
             mappings.AddStructType<NpgsqlRange<LocalDate>>(DateRangeDataTypeName,

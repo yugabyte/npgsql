@@ -1,3 +1,4 @@
-﻿#nullable enable
+#nullable enable
 YBNpgsql.NpgsqlNodaTimeExtensions
 static YBNpgsql.NpgsqlNodaTimeExtensions.UseNodaTime(this YBNpgsql.TypeMapping.INpgsqlTypeMapper! mapper) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
+static YBNpgsql.NpgsqlNodaTimeExtensions.UseNodaTime<TMapper>(this TMapper mapper) -> TMapper

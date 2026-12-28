@@ -1,4 +1,4 @@
-﻿using YBNpgsql.NodaTime.Internal;
+using YBNpgsql.NodaTime.Internal;
 using YBNpgsql.TypeMapping;
 
 // ReSharper disable once CheckNamespace

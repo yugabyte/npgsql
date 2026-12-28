@@ -5,7 +5,6 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using YBNpgsql.Internal;
 using YBNpgsqlTypes;
 
 namespace YBNpgsql;
@@ -143,7 +142,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         var oldTrimmedName = parameter.TrimmedName;
         parameter.ChangeParameterName(value);
 
-        if (_caseInsensitiveLookup is null || _caseInsensitiveLookup.Count == 0)
+        if (_caseInsensitiveLookup is null)
             return;
 
         var index = IndexOf(parameter);
@@ -166,28 +165,25 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     {
         get
         {
-            if (parameterName is null)
-                throw new ArgumentNullException(nameof(parameterName));
+            ArgumentNullException.ThrowIfNull(parameterName);
 
             var index = IndexOf(parameterName);
             if (index == -1)
-                throw new ArgumentException("Parameter not found");
+                ThrowHelper.ThrowArgumentException("Parameter not found");
 
             return InternalList[index];
         }
         set
         {
-            if (parameterName is null)
-                throw new ArgumentNullException(nameof(parameterName));
-            if (value is null)
-                throw new ArgumentNullException(nameof(value));
+            ArgumentNullException.ThrowIfNull(parameterName);
+            ArgumentNullException.ThrowIfNull(value);
 
             var index = IndexOf(parameterName);
             if (index == -1)
-                throw new ArgumentException("Parameter not found");
+                ThrowHelper.ThrowArgumentException("Parameter not found");
 
             if (!string.Equals(parameterName, value.TrimmedName, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Parameter name must be a case-insensitive match with the property 'ParameterName' on the given NpgsqlParameter", nameof(parameterName));
+                ThrowHelper.ThrowArgumentException("Parameter name must be a case-insensitive match with the property 'ParameterName' on the given NpgsqlParameter", nameof(parameterName));
 
             var oldValue = InternalList[index];
             LookupChangeName(value, oldValue.ParameterName, oldValue.TrimmedName, index);
@@ -206,8 +202,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         get => InternalList[index];
         set
         {
-            if (value is null)
-                ThrowHelper.ThrowArgumentNullException(nameof(value));
+            ArgumentNullException.ThrowIfNull(value);
             if (value.Collection is not null)
                 ThrowHelper.ThrowInvalidOperationException("The parameter already belongs to a collection");
 
@@ -231,8 +226,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// <returns>The parameter that was added.</returns>
     public NpgsqlParameter Add(NpgsqlParameter value)
     {
-        if (value is null)
-            ThrowHelper.ThrowArgumentNullException(nameof(value));
+        ArgumentNullException.ThrowIfNull(value);
         if (value.Collection is not null)
             ThrowHelper.ThrowInvalidOperationException("The parameter already belongs to a collection");
 
@@ -430,24 +424,30 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// <param name="index">The zero-based index of the parameter.</param>
     public override void RemoveAt(int index)
     {
-        if (InternalList.Count - 1 < index)
-            throw new ArgumentOutOfRangeException(nameof(index));
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, InternalList.Count);
 
         Remove(InternalList[index]);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Inserts a parameter into the <see cref="NpgsqlParameterCollection"/> at the specified index.
+    /// </summary>
+    /// <param name="index">The zero-based index at which to insert the parameter.</param>
+    /// <param name="value">The parameter to insert.</param>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override void Insert(int index, object value)
         => Insert(index, Cast(value));
 
     /// <summary>
-    /// Removes the specified <see cref="NpgsqlParameter"/> from the collection.
+    /// Removes the <see cref="NpgsqlParameter"/> with the specified name from the collection.
     /// </summary>
     /// <param name="parameterName">The name of the <see cref="NpgsqlParameter"/> to remove from the collection.</param>
     public void Remove(string parameterName)
     {
-        if (parameterName is null)
-            ThrowHelper.ThrowArgumentNullException(nameof(parameterName));
+        ArgumentNullException.ThrowIfNull(parameterName);
 
         var index = IndexOf(parameterName);
         if (index < 0)
@@ -460,6 +460,10 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// Removes the specified <see cref="NpgsqlParameter"/> from the collection.
     /// </summary>
     /// <param name="value">The <see cref="NpgsqlParameter"/> to remove from the collection.</param>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override void Remove(object value)
         => Remove(Cast(value));
 
@@ -481,8 +485,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// </returns>
     public bool TryGetValue(string parameterName, [NotNullWhen(true)] out NpgsqlParameter? parameter)
     {
-        if (parameterName is null)
-            throw new ArgumentNullException(nameof(parameterName));
+        ArgumentNullException.ThrowIfNull(parameterName);
 
         var index = IndexOf(parameterName);
 
@@ -509,11 +512,29 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         LookupClear();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the index of the specified parameter in the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="value">The parameter to find.</param>
+    /// <returns>The index of the parameter if found; otherwise, -1.</returns>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override int IndexOf(object value)
         => IndexOf(Cast(value));
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds a parameter to the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="value">The parameter to add.</param>
+    /// <returns>The zero-based index at which the parameter was added.</returns>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// To add a parameter by value, use <see cref="AddWithValue(object)"/>, <see cref="AddWithValue(string, object)"/>,
+    /// or one of the typed <see cref="Add(string, NpgsqlDbType)"/> overloads.
+    /// </remarks>
     public override int Add(object value)
     {
         Add(Cast(value));
@@ -558,11 +579,17 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
 
     #endregion
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds the elements of the specified array to the end of the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="values">
+    /// An array of <see cref="object"/>s to add. Each item must be an instance of <see cref="NpgsqlParameter"/>.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </param>
     public override void AddRange(Array values)
     {
-        if (values is null)
-            throw new ArgumentNullException(nameof(values));
+        ArgumentNullException.ThrowIfNull(values);
+        InternalList.EnsureCapacity(InternalList.Count + values.Length);
 
         foreach (var parameter in values)
             Add(Cast(parameter));
@@ -599,8 +626,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// <param name="item">Parameter to insert.</param>
     public void Insert(int index, NpgsqlParameter item)
     {
-        if (item is null)
-            throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         if (item.Collection != null)
             throw new Exception("The parameter already belongs to a collection");
 
@@ -624,8 +650,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// <returns>True if the parameter was found and removed, otherwise false.</returns>
     public bool Remove(NpgsqlParameter item)
     {
-        if (item == null)
-            ThrowHelper.ThrowArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         if (item.Collection != this)
             ThrowHelper.ThrowInvalidOperationException("The item does not belong to this collection");
 
@@ -664,7 +689,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         foreach (var param in InternalList)
         {
             var newParam = param.Clone();
-            newParam.Collection = this;
+            newParam.Collection = other;
             other.InternalList.Add(newParam);
         }
 
@@ -679,7 +704,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         }
     }
 
-    internal void ProcessParameters(PgSerializerOptions options, bool validateValues, CommandType commandType)
+    internal void ProcessParameters(NpgsqlDataSource.ReloadableState reloadableState, bool validateValues, CommandType commandType)
     {
         HasOutputParameters = false;
         PlaceholderType = PlaceholderType.NoParameters;
@@ -736,12 +761,9 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
                 break;
             }
 
-            p.ResolveTypeInfo(options);
-
+            p.ResolveTypeInfo(reloadableState.SerializerOptions, reloadableState.DbTypeResolver, willBind: validateValues);
             if (validateValues)
-            {
                 p.Bind(out _, out _);
-            }
         }
     }
 

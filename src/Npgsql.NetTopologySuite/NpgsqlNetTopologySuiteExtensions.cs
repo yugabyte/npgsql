@@ -1,4 +1,4 @@
-﻿using NetTopologySuite.Geometries;
+using NetTopologySuite.Geometries;
 using YBNpgsql.NetTopologySuite.Internal;
 using YBNpgsql.TypeMapping;
 

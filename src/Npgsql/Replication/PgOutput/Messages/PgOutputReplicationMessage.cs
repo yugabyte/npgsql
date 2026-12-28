@@ -1,4 +1,4 @@
-﻿namespace YBNpgsql.Replication.PgOutput.Messages;
+namespace YBNpgsql.Replication.PgOutput.Messages;
 
 /// <summary>
 /// The base class of all Logical Replication Protocol Messages

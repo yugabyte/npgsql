@@ -3,11 +3,8 @@ namespace YBNpgsql.Internal.Converters;
 
 sealed class UInt32Converter : PgBufferedConverter<uint>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(uint));
-        return format is DataFormat.Binary;
-    }
-    protected override uint ReadCore(PgReader reader) => reader.ReadUInt32();
-    protected override void WriteCore(PgWriter writer, uint value) => writer.WriteUInt32(value);
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(uint)) };
+    public override uint Read(PgReader reader) => reader.ReadUInt32();
+    public override void Write(PgWriter writer, uint value) => writer.WriteUInt32(value);
 }

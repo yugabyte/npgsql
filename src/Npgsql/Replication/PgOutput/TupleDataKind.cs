@@ -1,4 +1,4 @@
-﻿namespace YBNpgsql.Replication.PgOutput;
+namespace YBNpgsql.Replication.PgOutput;
 
 /// <summary>
 /// The kind of data transmitted for a tuple in a Logical Replication Protocol message.

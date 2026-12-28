@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -196,7 +196,16 @@ public interface INpgsqlTypeMapper
     /// Typically used by plugins.
     /// </summary>
     /// <param name="factory">The type resolver factory to be added.</param>
+    [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
     void AddTypeInfoResolverFactory(PgTypeInfoResolverFactory factory);
+
+    /// <summary>
+    /// Adds a DbType resolver factory which can change how DbType cases are mapped to PostgreSQL data types.
+    /// Typically used by plugins.
+    /// </summary>
+    /// <param name="factory">The resolver factory to be added.</param>
+    [Experimental(NpgsqlDiagnostics.DbTypeResolverExperimental)]
+    public void AddDbTypeResolverFactory(DbTypeResolverFactory factory);
 
     /// <summary>
     /// Configures the JSON serializer options used when reading and writing all System.Text.Json data.

@@ -8,13 +8,10 @@ namespace YBNpgsql.NodaTime.Internal;
 sealed class LegacyTimestampTzZonedDateTimeConverter(DateTimeZone dateTimeZone, bool dateTimeInfinityConversions)
     : PgBufferedConverter<ZonedDateTime>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long)) };
 
-    protected override ZonedDateTime ReadCore(PgReader reader)
+    public override ZonedDateTime Read(PgReader reader)
     {
         var instant = DecodeInstant(reader.ReadInt64(), dateTimeInfinityConversions);
         if (dateTimeInfinityConversions && (instant == Instant.MaxValue || instant == Instant.MinValue))
@@ -23,7 +20,7 @@ sealed class LegacyTimestampTzZonedDateTimeConverter(DateTimeZone dateTimeZone, 
         return instant.InZone(dateTimeZone);
     }
 
-    protected override void WriteCore(PgWriter writer, ZonedDateTime value)
+    public override void Write(PgWriter writer, ZonedDateTime value)
     {
         var instant = value.ToInstant();
         if (dateTimeInfinityConversions && (instant == Instant.MaxValue || instant == Instant.MinValue))
@@ -36,13 +33,10 @@ sealed class LegacyTimestampTzZonedDateTimeConverter(DateTimeZone dateTimeZone, 
 sealed class LegacyTimestampTzOffsetDateTimeConverter(DateTimeZone dateTimeZone, bool dateTimeInfinityConversions)
     : PgBufferedConverter<OffsetDateTime>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long)) };
 
-    protected override OffsetDateTime ReadCore(PgReader reader)
+    public override OffsetDateTime Read(PgReader reader)
     {
         var instant = DecodeInstant(reader.ReadInt64(), dateTimeInfinityConversions);
         if (dateTimeInfinityConversions && (instant == Instant.MaxValue || instant == Instant.MinValue))
@@ -51,7 +45,7 @@ sealed class LegacyTimestampTzOffsetDateTimeConverter(DateTimeZone dateTimeZone,
         return instant.InZone(dateTimeZone).ToOffsetDateTime();
     }
 
-    protected override void WriteCore(PgWriter writer, OffsetDateTime value)
+    public override void Write(PgWriter writer, OffsetDateTime value)
     {
         var instant = value.ToInstant();
         if (dateTimeInfinityConversions && (instant == Instant.MaxValue || instant == Instant.MinValue))

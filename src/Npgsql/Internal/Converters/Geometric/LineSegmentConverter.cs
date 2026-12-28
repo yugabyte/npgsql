@@ -5,16 +5,13 @@ namespace YBNpgsql.Internal.Converters;
 
 sealed class LineSegmentConverter : PgBufferedConverter<NpgsqlLSeg>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 4);
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 4) };
 
-    protected override NpgsqlLSeg ReadCore(PgReader reader)
+    public override NpgsqlLSeg Read(PgReader reader)
         => new(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble());
 
-    protected override void WriteCore(PgWriter writer, NpgsqlLSeg value)
+    public override void Write(PgWriter writer, NpgsqlLSeg value)
     {
         writer.WriteDouble(value.Start.X);
         writer.WriteDouble(value.Start.Y);

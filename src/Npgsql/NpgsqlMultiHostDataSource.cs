@@ -1,10 +1,9 @@
-﻿using YBNpgsql.Internal;
+using YBNpgsql.Internal;
 using YBNpgsql.Util;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
@@ -31,14 +30,13 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
     volatile int _roundRobinIndex = -1;
 
     internal NpgsqlMultiHostDataSource(NpgsqlConnectionStringBuilder settings, NpgsqlDataSourceConfiguration dataSourceConfig)
-        : base(settings, dataSourceConfig)
+        : base(settings, dataSourceConfig, reportMetrics: false)
     {
         var hosts = settings.Host!.Split(',');
         _pools = new NpgsqlDataSource[hosts.Length];
         for (var i = 0; i < hosts.Length; i++)
         {
             var poolSettings = settings.Clone();
-            Debug.Assert(!poolSettings.Multiplexing);
             var host = hosts[i].AsSpan().Trim();
             if (NpgsqlConnectionStringBuilder.TrySplitHostPort(host, out var newHost, out var newPort))
             {
@@ -53,7 +51,7 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
                 : new UnpooledDataSource(poolSettings, dataSourceConfig);
         }
 
-        var targetSessionAttributeValues = Enum.GetValues<TargetSessionAttributes>().ToArray();
+        var targetSessionAttributeValues = Enum.GetValues<TargetSessionAttributes>();
         var highestValue = 0;
         foreach (var value in targetSessionAttributeValues)
             if ((int)value > highestValue)
@@ -219,6 +217,12 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
                     }
                 }
             }
+            catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested && oce.CancellationToken == cancellationToken)
+            {
+                if (connector is not null)
+                    pool.Return(connector);
+                throw;
+            }
             catch (Exception ex)
             {
                 exceptions.Add(ex);
@@ -273,6 +277,12 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
                 }
 
                 return connector;
+            }
+            catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested && oce.CancellationToken == cancellationToken)
+            {
+                if (connector is not null)
+                    pool.Return(connector);
+                throw;
             }
             catch (Exception ex)
             {
@@ -468,6 +478,6 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
     static TargetSessionAttributes GetTargetSessionAttributes(NpgsqlConnection connection)
         => connection.Settings.TargetSessionAttributesParsed ??
            (PostgresEnvironment.TargetSessionAttributes is { } s
-               ? NpgsqlConnectionStringBuilder.ParseTargetSessionAttributes(s)
+               ? NpgsqlConnectionStringBuilder.ParseTargetSessionAttributes(s.ToLowerInvariant())
                : TargetSessionAttributes.Any);
 }

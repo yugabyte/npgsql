@@ -123,6 +123,12 @@ public enum NpgsqlDbType
     /// <remarks>See https://www.postgresql.org/docs/current/static/datatype-geometric.html</remarks>
     Polygon = 16,
 
+    /// <summary>
+    /// Corresponds to the PostgreSQL "cube" type, a geometric type representing multi-dimensional cubes.
+    /// </summary>
+    /// <remarks>See https://www.postgresql.org/docs/current/cube.html</remarks>
+    Cube = 63, // Extension type
+
     #endregion
 
     #region Character Types
@@ -627,10 +633,6 @@ static class NpgsqlDbTypeExtensions
             NpgsqlDbType.Char => DbType.String,
             NpgsqlDbType.Name => DbType.String,
             NpgsqlDbType.Citext => DbType.String,
-            NpgsqlDbType.Refcursor => DbType.Object,
-            NpgsqlDbType.Jsonb => DbType.Object,
-            NpgsqlDbType.Json => DbType.Object,
-            NpgsqlDbType.JsonPath => DbType.Object,
 
             // Date/time types
             NpgsqlDbType.Timestamp => LegacyTimestampBehavior ? DbType.DateTime : DbType.DateTime2,
@@ -642,8 +644,6 @@ static class NpgsqlDbTypeExtensions
             NpgsqlDbType.Bytea => DbType.Binary,
             NpgsqlDbType.Boolean => DbType.Boolean,
             NpgsqlDbType.Uuid => DbType.Guid,
-
-            NpgsqlDbType.Unknown => DbType.Object,
 
             _ => DbType.Object
         };
@@ -740,6 +740,7 @@ static class NpgsqlDbTypeExtensions
 
             // Plugin types
             NpgsqlDbType.Citext    => "citext",
+            NpgsqlDbType.Cube      => "cube",
             NpgsqlDbType.LQuery    => "lquery",
             NpgsqlDbType.LTree     => "ltree",
             NpgsqlDbType.LTxtQuery => "ltxtquery",
@@ -869,11 +870,11 @@ static class NpgsqlDbTypeExtensions
 
     internal static NpgsqlDbType? ToNpgsqlDbType(this DataTypeName dataTypeName) => ToNpgsqlDbType(dataTypeName.UnqualifiedName);
     /// Should not be used with display names, first normalize it instead.
-    internal static NpgsqlDbType? ToNpgsqlDbType(string dataTypeName)
+    internal static NpgsqlDbType? ToNpgsqlDbType(string normalizedDataTypeName)
     {
-        var unqualifiedName = dataTypeName;
-        if (dataTypeName.IndexOf(".", StringComparison.Ordinal) is not -1 and var index)
-            unqualifiedName = dataTypeName.Substring(0, index);
+        var unqualifiedName = normalizedDataTypeName.AsSpan();
+        if (unqualifiedName.IndexOf('.') is not -1 and var index)
+            unqualifiedName = unqualifiedName.Slice(index + 1);
 
         return unqualifiedName switch
             {
@@ -964,6 +965,7 @@ static class NpgsqlDbTypeExtensions
 
                 // Plugin types
                 "citext" => NpgsqlDbType.Citext,
+                "cube" => NpgsqlDbType.Cube,
                 "lquery" => NpgsqlDbType.LQuery,
                 "ltree" => NpgsqlDbType.LTree,
                 "ltxtquery" => NpgsqlDbType.LTxtQuery,
@@ -971,12 +973,12 @@ static class NpgsqlDbTypeExtensions
                 "geometry" => NpgsqlDbType.Geometry,
                 "geography" => NpgsqlDbType.Geography,
 
-                _ when unqualifiedName.Contains("unknown")
+                _ when unqualifiedName.IndexOf("unknown") != -1
                     => !unqualifiedName.StartsWith("_", StringComparison.Ordinal)
                         ? NpgsqlDbType.Unknown
                         : null,
                 _ when unqualifiedName.StartsWith("_", StringComparison.Ordinal)
-                    => ToNpgsqlDbType(unqualifiedName.Substring(1)) is { } elementNpgsqlDbType
+                    => ToNpgsqlDbType(unqualifiedName.Slice(1).ToString()) is { } elementNpgsqlDbType
                         ? elementNpgsqlDbType | NpgsqlDbType.Array
                         : null,
                 // e.g. custom ranges, plugin types etc.

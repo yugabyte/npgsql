@@ -17,7 +17,7 @@ namespace YBNpgsql.Internal;
 /// <param name="options"></param>
 /// <param name="mapping"></param>
 /// <param name="requiresDataTypeName">
-/// Relevant for `PgResolverTypeInfo` only: whether the instance can be constructed without passing mapping.DataTypeName, an exception occurs otherwise.
+/// Relevant for `PgProviderTypeInfo` only: whether the instance can be constructed without passing mapping.DataTypeName, an exception occurs otherwise.
 /// </param>
 [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
 public delegate PgTypeInfo TypeInfoFactory(PgSerializerOptions options, TypeInfoMapping mapping, bool requiresDataTypeName);
@@ -38,21 +38,21 @@ public enum MatchRequirement
 [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
 public static class PgConverterFactory
 {
-    public static PgConverter<T[]> CreateArrayMultirangeConverter<T>(PgConverter<T> rangeConverter, PgSerializerOptions options) where T : notnull
-        => new MultirangeConverter<T[], T>(rangeConverter);
+    public static PgConverter<T[]> CreateArrayMultirangeConverter<T>(PgConverter<T> binaryRange, PgSerializerOptions options) where T : notnull
+        => new MultirangeConverter<T[], T>(binaryRange);
 
-    public static PgConverter<List<T>> CreateListMultirangeConverter<T>(PgConverter<T> rangeConverter, PgSerializerOptions options) where T : notnull
-        => new MultirangeConverter<List<T>, T>(rangeConverter);
+    public static PgConverter<List<T>> CreateListMultirangeConverter<T>(PgConverter<T> binaryRange, PgSerializerOptions options) where T : notnull
+        => new MultirangeConverter<List<T>, T>(binaryRange);
 
-    public static PgConverter<NpgsqlRange<T>> CreateRangeConverter<T>(PgConverter<T> subTypeConverter, PgSerializerOptions options)
-        => new RangeConverter<T>(subTypeConverter);
+    public static PgConverter<NpgsqlRange<T>> CreateRangeConverter<T>(PgConverter<T> binarySubType, PgSerializerOptions options)
+        => new RangeConverter<T>(binarySubType);
 
-    public static PgConverter<TBase> CreatePolymorphicArrayConverter<TBase>(Func<PgConverter<TBase>> arrayConverterFactory, Func<PgConverter<TBase>> nullableArrayConverterFactory, PgSerializerOptions options)
+    public static PgConverter<TBase> CreatePolymorphicArrayConverter<TBase>(Func<PgConverter<TBase>> binaryArrayFactory, Func<PgConverter<TBase>> binaryNullableArrayFactory, PgSerializerOptions options)
         => options.ArrayNullabilityMode switch
         {
-            ArrayNullabilityMode.Never => arrayConverterFactory(),
-            ArrayNullabilityMode.Always => nullableArrayConverterFactory(),
-            ArrayNullabilityMode.PerInstance => new PolymorphicArrayConverter<TBase>(arrayConverterFactory(), nullableArrayConverterFactory()),
+            ArrayNullabilityMode.Never => binaryArrayFactory(),
+            ArrayNullabilityMode.Always => binaryNullableArrayFactory(),
+            ArrayNullabilityMode.PerInstance => new PolymorphicArrayConverter<TBase>(binaryArrayFactory(), binaryNullableArrayFactory()),
             _ => throw new ArgumentOutOfRangeException()
         };
 }
@@ -71,12 +71,25 @@ public readonly struct TypeInfoMapping(Type type, string dataTypeName, TypeInfoF
     public Func<Type?, bool>? TypeMatchPredicate { get; init; }
 
     public bool TypeEquals(Type type) => TypeMatchPredicate?.Invoke(type) ?? Type == type;
-    public bool DataTypeNameEquals(string dataTypeName)
+
+    bool DataTypeNameEqualsCore(string dataTypeName)
     {
         var span = DataTypeName.AsSpan();
         return Postgres.DataTypeName.IsFullyQualified(span)
             ? span.Equals(dataTypeName.AsSpan(), StringComparison.Ordinal)
             : span.Equals(Postgres.DataTypeName.ValidatedName(dataTypeName).UnqualifiedNameSpan, StringComparison.Ordinal);
+    }
+
+    internal bool DataTypeNameEquals(DataTypeName dataTypeName)
+    {
+        var value = dataTypeName.Value;
+        return DataTypeNameEqualsCore(value);
+    }
+
+    public bool DataTypeNameEquals(string dataTypeName)
+    {
+        var normalized = Postgres.DataTypeName.NormalizeName(dataTypeName);
+        return DataTypeNameEqualsCore(normalized);
     }
 
     string DebuggerDisplay
@@ -125,7 +138,7 @@ public sealed class TypeInfoMappingCollection
         {
             var looseTypeMatch = mapping.TypeMatchPredicate is { } pred ? pred(type) : type is null || mapping.Type == type;
             var typeMatch = type is not null && looseTypeMatch;
-            var dataTypeMatch = dataTypeName is not null && mapping.DataTypeNameEquals(dataTypeName.Value.Value);
+            var dataTypeMatch = dataTypeName is not null && mapping.DataTypeNameEquals(dataTypeName.Value);
 
             var matchRequirement = mapping.MatchRequirement;
             if (dataTypeMatch && typeMatch
@@ -143,15 +156,16 @@ public sealed class TypeInfoMappingCollection
 
         if (fallback is { } fbMapping)
         {
+            Debug.Assert(type is not null);
             var resolvedDataTypeName = ResolveFullyQualifiedDataTypeName(dataTypeName, fbMapping.DataTypeName, options);
-            return fbMapping.Factory(options, fbMapping with { Type = type!, DataTypeName = resolvedDataTypeName }, dataTypeName is not null);
+            return fbMapping.Factory(options, fbMapping with { Type = type, DataTypeName = resolvedDataTypeName }, dataTypeName is not null);
         }
 
         return null;
 
         static string ResolveFullyQualifiedDataTypeName(DataTypeName? dataTypeName, string mappingDataTypeName, PgSerializerOptions options)
         {
-            // Make sure plugins (which match on unqualified names) and converter resolvers get the fully qualified name to canonicalize.
+            // Make sure plugins (which match on unqualified names) and type info providers get the fully qualified name to canonicalize.
             if (dataTypeName is not null)
                 return dataTypeName.GetValueOrDefault().Value;
 
@@ -183,7 +197,46 @@ public sealed class TypeInfoMappingCollection
         => TryGetMapping(type, dataTypeName, out var info) ? info : throw new InvalidOperationException($"Could not find mapping for {type} <-> {dataTypeName}");
 
     // Helper to eliminate generic display class duplication.
-    static TypeInfoFactory CreateComposedFactory(Type mappingType, TypeInfoMapping innerMapping, Func<TypeInfoMapping, PgTypeInfo, PgConverter> mapper, bool copyPreferredFormat = false, bool supportsWriting = true)
+    // Per-format composer: <paramref name="binaryWrap"/> and <paramref name="textWrap"/> are independent;
+    // each is invoked only when the inner concrete fills the matching slot. Pass only <c>binaryWrap</c> to
+    // build a binary-only outer (e.g. arrays — PG array wire format is binary). Pass both to mirror the
+    // inner's slot fill on the outer (nullable structs, object pass-throughs).
+    static TypeInfoFactory CreateComposedFactory(Type mappingType, TypeInfoMapping innerMapping,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter>? binaryWrap = null,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter>? textWrap = null,
+        bool copyPreferredFormat = false, bool? supportsReading = null, bool? supportsWriting = null)
+        => (options, mapping, requiresDataTypeName) =>
+        {
+            var resolvedInnerMapping = innerMapping;
+            if (!DataTypeName.IsFullyQualified(innerMapping.DataTypeName.AsSpan()))
+                resolvedInnerMapping = innerMapping with { DataTypeName = new DataTypeName(mapping.DataTypeName).Schema + "." + innerMapping.DataTypeName };
+
+            var innerConcrete = (PgConcreteTypeInfo)innerMapping.Factory(options, resolvedInnerMapping, requiresDataTypeName);
+            PgConverter? binary = null;
+            PgConverter? text = null;
+            if (binaryWrap is not null && innerConcrete.TryGetConverter(DataFormat.Binary, out _))
+                binary = binaryWrap(mapping, innerConcrete);
+            if (textWrap is not null && innerConcrete.TryGetConverter(DataFormat.Text, out _))
+                text = textWrap(mapping, innerConcrete);
+            return innerConcrete.CreateComposition(
+                binary,
+                text,
+                options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName)),
+                requestedType: mapping.Type,
+                supportsReadingOverride: supportsReading,
+                supportsWritingOverride: supportsWriting,
+                preferredFormat: copyPreferredFormat ? innerConcrete.PreferredFormat : null);
+        };
+
+    // Dual-mapper per-format composer: the inner factory may return either PgConcreteTypeInfo (when the
+    // inner mapping is pgTypeIdClassified and resolution erased the provider) or PgProviderTypeInfo.
+    // Dispatch on shape — for concretes, the format-specific wrap is invoked per filled slot; for
+    // providers, <paramref name="providerMapper"/> wraps the inner provider.
+    static TypeInfoFactory CreateComposedFactory(Type mappingType, TypeInfoMapping innerMapping,
+        Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> providerMapper,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter>? concreteBinaryWrap = null,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter>? concreteTextWrap = null,
+        bool copyPreferredFormat = false, bool? supportsReading = null, bool? supportsWriting = null)
         => (options, mapping, requiresDataTypeName) =>
         {
             var resolvedInnerMapping = innerMapping;
@@ -191,68 +244,48 @@ public sealed class TypeInfoMappingCollection
                 resolvedInnerMapping = innerMapping with { DataTypeName = new DataTypeName(mapping.DataTypeName).Schema + "." + innerMapping.DataTypeName };
 
             var innerInfo = innerMapping.Factory(options, resolvedInnerMapping, requiresDataTypeName);
-            var converter = mapper(mapping, innerInfo);
-            var preferredFormat = copyPreferredFormat ? innerInfo.PreferredFormat : null;
-            var writingSupported = supportsWriting && innerInfo.SupportsWriting;
-            var unboxedType = ComputeUnboxedType(defaultType: mappingType, converter.TypeToConvert, mapping.Type);
 
-            return new PgTypeInfo(options, converter, options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName)), unboxedType)
+            if (innerInfo is PgConcreteTypeInfo innerConcrete)
             {
-                PreferredFormat = preferredFormat,
-                SupportsWriting = writingSupported
-            };
-        };
+                PgConverter? binary = null;
+                PgConverter? text = null;
+                if (concreteBinaryWrap is not null && innerConcrete.TryGetConverter(DataFormat.Binary, out _))
+                    binary = concreteBinaryWrap(mapping, innerConcrete);
+                if (concreteTextWrap is not null && innerConcrete.TryGetConverter(DataFormat.Text, out _))
+                    text = concreteTextWrap(mapping, innerConcrete);
+                return innerConcrete.CreateComposition(
+                    binary,
+                    text,
+                    options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName)),
+                    requestedType: mapping.Type,
+                    supportsReadingOverride: supportsReading,
+                    supportsWritingOverride: supportsWriting,
+                    preferredFormat: copyPreferredFormat ? innerConcrete.PreferredFormat : null);
+            }
 
-    // Helper to eliminate generic display class duplication.
-    static TypeInfoFactory CreateComposedFactory(Type mappingType, TypeInfoMapping innerMapping, Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> mapper, bool copyPreferredFormat = false, bool supportsWriting = true)
-        => (options, mapping, requiresDataTypeName) =>
-        {
-            var resolvedInnerMapping = innerMapping;
-            if (!DataTypeName.IsFullyQualified(innerMapping.DataTypeName.AsSpan()))
-                resolvedInnerMapping = innerMapping with { DataTypeName = new DataTypeName(mapping.DataTypeName).Schema + "." + innerMapping.DataTypeName };
-
-            var innerInfo = (PgResolverTypeInfo)innerMapping.Factory(options, resolvedInnerMapping, requiresDataTypeName);
-            var resolver = mapper(mapping, innerInfo);
-            var preferredFormat = copyPreferredFormat ? innerInfo.PreferredFormat : null;
-            var writingSupported = supportsWriting && innerInfo.SupportsWriting;
-            var unboxedType = ComputeUnboxedType(defaultType: mappingType, resolver.TypeToConvert, mapping.Type);
+            var providerInfo = (PgProviderTypeInfo)innerInfo;
+            var typeInfoProvider = providerMapper(mapping, providerInfo);
             // We include the data type name if the inner info did so as well.
             // This way we can rely on its logic around resolvedDataTypeName, including when it ignores that flag.
-            PgTypeId? pgTypeId = innerInfo.PgTypeId is not null
+            PgTypeId? pgTypeId = providerInfo.PgTypeId is not null
                 ? options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName))
                 : null;
-            return new PgResolverTypeInfo(options, resolver, pgTypeId, unboxedType)
-            {
-                PreferredFormat = preferredFormat,
-                SupportsWriting = writingSupported
-            };
+            return PgProviderTypeInfo.Create(options, typeInfoProvider, pgTypeId, requestedType: mapping.Type);
         };
 
-    static Type? ComputeUnboxedType(Type defaultType, Type converterType, Type matchedType)
-    {
-        // The minimal hierarchy that should hold for things to work is object < converterType < matchedType.
-        // Though these types could often be seen in a hierarchy: object < converterType < defaultType < matchedType.
-        // Some caveats with the latter being for instance Array being the matchedType while the defaultType is int[].
-        Debug.Assert(converterType.IsAssignableFrom(matchedType) || matchedType == typeof(object));
-        Debug.Assert(converterType.IsAssignableFrom(defaultType));
-
-        // A special case for object matches, where we return a more specific type than was matched.
-        // This is to report e.g. Array converters as Array when their matched type was object.
-        if (matchedType == typeof(object))
-            return converterType;
-
-        // This is to report e.g. Array converters as int[,,,] when their matched type was such.
-        if (matchedType != defaultType)
-            return matchedType;
-
-        // If defaultType does not equal converterType we take defaultType as it's more specific.
-        // This is to report e.g. Array converters as int[] when their matched type was their default type.
-        if (defaultType != converterType)
-            return defaultType;
-
-        // Keep the converter type.
-        return null;
-    }
+    // Wraps a leaf provider factory so that, when the produced PgProviderTypeInfo carries a decided
+    // PgTypeId, the provider is erased: the default concrete is materialized as a PgConcreteTypeInfo.
+    // Composers above detect this and skip provider dispatch entirely. Used by registration sites that
+    // declare their provider's selection is fully pgTypeId-determined (per-value paths only validate or
+    // re-pick the same default).
+    static TypeInfoFactory WrapForErasure(TypeInfoFactory inner)
+        => (options, mapping, requiresDataTypeName) =>
+        {
+            var info = inner(options, mapping, requiresDataTypeName);
+            if (info is not PgProviderTypeInfo providerInfo || providerInfo.PgTypeId is null)
+                return info;
+            return providerInfo.GetDefault(providerInfo.PgTypeId);
+        };
 
     public void Add(TypeInfoMapping mapping) => _items.Add(mapping);
 
@@ -287,28 +320,49 @@ public sealed class TypeInfoMappingCollection
     {
         var mapping = new TypeInfoMapping(typeof(T), dataTypeName, createInfo);
         mapping = configure?.Invoke(mapping) ?? mapping;
+        _items.Add(mapping);
         if (typeof(T) != typeof(object) && mapping.MatchRequirement is MatchRequirement.DataTypeName or MatchRequirement.Single && !TryGetMapping(typeof(object), mapping.DataTypeName, out _))
             _items.Add(new TypeInfoMapping(typeof(object), dataTypeName,
-                CreateComposedFactory(typeof(T), mapping, static (_, info) => info.GetResolution().Converter, copyPreferredFormat: true))
+                CreateComposedFactory(typeof(T), mapping,
+                    binaryWrap: static (_, c) => c.GetConverter(DataFormat.Binary),
+                    textWrap: static (_, c) => c.GetConverter(DataFormat.Text),
+                    copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement
             });
-        _items.Add(mapping);
     }
 
-    public void AddResolverType<T>(string dataTypeName, TypeInfoFactory createInfo, bool isDefault = false) where T : class
-        => AddResolverType<T>(dataTypeName, createInfo, GetDefaultConfigure(isDefault));
+    public void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, bool isDefault = false) where T : class
+        => AddProviderType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, GetDefaultConfigure(isDefault));
 
-    public void AddResolverType<T>(string dataTypeName, TypeInfoFactory createInfo, MatchRequirement matchRequirement) where T : class
-        => AddResolverType<T>(dataTypeName, createInfo, GetDefaultConfigure(matchRequirement));
+    public void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, MatchRequirement matchRequirement) where T : class
+        => AddProviderType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, GetDefaultConfigure(matchRequirement));
 
-    public void AddResolverType<T>(string dataTypeName, TypeInfoFactory createInfo, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : class
+    public void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : class
+        => AddProviderType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, configure);
+
+    // pgTypeIdClassified: declares that the provider's selection is fully determined by PgTypeId
+    // (per-value paths only validate or re-pick the same default). When set, registration sites with
+    // a decided pgTypeId materialize the default concrete directly, erasing the provider — composite
+    // fields and other decided callers then skip per-value provider dispatch entirely.
+    internal void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, bool isDefault = false) where T : class
+        => AddProviderType<T>(dataTypeName, createInfo, pgTypeIdClassified, GetDefaultConfigure(isDefault));
+
+    internal void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, MatchRequirement matchRequirement) where T : class
+        => AddProviderType<T>(dataTypeName, createInfo, pgTypeIdClassified, GetDefaultConfigure(matchRequirement));
+
+    internal void AddProviderType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : class
     {
-        var mapping = new TypeInfoMapping(typeof(T), dataTypeName, createInfo);
+        var factory = pgTypeIdClassified ? WrapForErasure(createInfo) : createInfo;
+        var mapping = new TypeInfoMapping(typeof(T), dataTypeName, factory);
         mapping = configure?.Invoke(mapping) ?? mapping;
         if (typeof(T) != typeof(object) && mapping.MatchRequirement is MatchRequirement.DataTypeName or MatchRequirement.Single && !TryGetMapping(typeof(object), mapping.DataTypeName, out _))
             _items.Add(new TypeInfoMapping(typeof(object), dataTypeName,
-                CreateComposedFactory(typeof(T), mapping, static (_, info) => info.GetConverterResolver(), copyPreferredFormat: true))
+                CreateComposedFactory(typeof(T), mapping,
+                    static (_, info) => PgProviderTypeInfo.GetProvider(info),
+                    concreteBinaryWrap: static (_, c) => c.GetConverter(DataFormat.Binary),
+                    concreteTextWrap: static (_, c) => c.GetConverter(DataFormat.Text),
+                    copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement
             });
@@ -336,9 +390,11 @@ public sealed class TypeInfoMappingCollection
         AddArrayType(elementMapping, typeof(TElement[]), CreateArrayBasedConverter<TElement>, arrayTypeMatchPredicate, suppressObjectMapping: suppressObjectMapping || TryGetMapping(typeof(object), arrayDataTypeName, out _));
         AddArrayType(elementMapping, typeof(IList<TElement>), CreateListBasedConverter<TElement>, listTypeMatchPredicate, suppressObjectMapping: true);
 
-        void AddArrayType(TypeInfoMapping elementMapping, Type type, Func<TypeInfoMapping, PgTypeInfo, PgConverter> converter, Func<Type?, bool>? typeMatchPredicate = null, bool suppressObjectMapping = false)
+        void AddArrayType(TypeInfoMapping elementMapping, Type type, Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> converter, Func<Type?, bool>? typeMatchPredicate = null, bool suppressObjectMapping = false)
         {
-            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping, converter))
+            // PG arrays are binary-only on the wire; only the binary slot is filled.
+            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping,
+                binaryWrap: converter, supportsReading: true))
             {
                 MatchRequirement = elementMapping.MatchRequirement,
                 TypeMatchPredicate = typeMatchPredicate
@@ -356,16 +412,16 @@ public sealed class TypeInfoMappingCollection
         }
     }
 
-    public void AddResolverArrayType<TElement>(string elementDataTypeName) where TElement : class
-        => AddResolverArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), suppressObjectMapping: false);
+    public void AddProviderArrayType<TElement>(string elementDataTypeName) where TElement : class
+        => AddProviderArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), suppressObjectMapping: false);
 
-    public void AddResolverArrayType<TElement>(string elementDataTypeName, bool suppressObjectMapping) where TElement : class
-        => AddResolverArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), suppressObjectMapping);
+    public void AddProviderArrayType<TElement>(string elementDataTypeName, bool suppressObjectMapping) where TElement : class
+        => AddProviderArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), suppressObjectMapping);
 
-    public void AddResolverArrayType<TElement>(TypeInfoMapping elementMapping) where TElement : class
-        => AddResolverArrayType<TElement>(elementMapping, suppressObjectMapping: false);
+    public void AddProviderArrayType<TElement>(TypeInfoMapping elementMapping) where TElement : class
+        => AddProviderArrayType<TElement>(elementMapping, suppressObjectMapping: false);
 
-    public void AddResolverArrayType<TElement>(TypeInfoMapping elementMapping, bool suppressObjectMapping) where TElement : class
+    public void AddProviderArrayType<TElement>(TypeInfoMapping elementMapping, bool suppressObjectMapping) where TElement : class
     {
         // Always use a predicate to match all dimensions.
         var arrayTypeMatchPredicate = GetArrayTypeMatchPredicate(elementMapping.TypeMatchPredicate ?? (static type => type is null || type == typeof(TElement)));
@@ -373,12 +429,18 @@ public sealed class TypeInfoMappingCollection
 
         var arrayDataTypeName = GetArrayDataTypeName(elementMapping.DataTypeName);
 
-        AddResolverArrayType(elementMapping, typeof(TElement[]), CreateArrayBasedConverterResolver<TElement>, arrayTypeMatchPredicate, suppressObjectMapping: suppressObjectMapping || TryGetMapping(typeof(object), arrayDataTypeName, out _));
-        AddResolverArrayType(elementMapping, typeof(IList<TElement>), CreateListBasedConverterResolver<TElement>, listTypeMatchPredicate, suppressObjectMapping: true);
+        AddProviderArrayType(elementMapping, typeof(TElement[]), CreateArrayBasedTypeInfoProvider<TElement>, CreateArrayBasedConverter<TElement>, arrayTypeMatchPredicate, suppressObjectMapping: suppressObjectMapping || TryGetMapping(typeof(object), arrayDataTypeName, out _));
+        AddProviderArrayType(elementMapping, typeof(IList<TElement>), CreateListBasedTypeInfoProvider<TElement>, CreateListBasedConverter<TElement>, listTypeMatchPredicate, suppressObjectMapping: true);
 
-        void AddResolverArrayType(TypeInfoMapping elementMapping, Type type, Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> converter, Func<Type?, bool>? typeMatchPredicate = null, bool suppressObjectMapping = false)
+        void AddProviderArrayType(TypeInfoMapping elementMapping, Type type,
+            Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> providerConverter,
+            Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> concreteConverter,
+            Func<Type?, bool>? typeMatchPredicate = null, bool suppressObjectMapping = false)
         {
-            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping, converter))
+            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping,
+                providerConverter,
+                concreteBinaryWrap: concreteConverter,
+                supportsReading: true))
             {
                 MatchRequirement = elementMapping.MatchRequirement,
                 TypeMatchPredicate = typeMatchPredicate
@@ -398,31 +460,45 @@ public sealed class TypeInfoMappingCollection
 
     public void AddStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool isDefault = false) where T : struct
         => AddStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverter<T>(innerInfo.GetResolution().GetConverter<T>()), GetDefaultConfigure(isDefault));
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Binary)),
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Text)),
+            GetDefaultConfigure(isDefault));
 
     public void AddStructType<T>(string dataTypeName, TypeInfoFactory createInfo, MatchRequirement matchRequirement) where T : struct
         => AddStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverter<T>(innerInfo.GetResolution().GetConverter<T>()), GetDefaultConfigure(matchRequirement));
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Binary)),
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Text)),
+            GetDefaultConfigure(matchRequirement));
 
     public void AddStructType<T>(string dataTypeName, TypeInfoFactory createInfo, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : struct
         => AddStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverter<T>(innerInfo.GetResolution().GetConverter<T>()), configure);
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Binary)),
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Text)),
+            configure);
 
     // Lives outside to prevent capture of T.
     void AddStructType(Type type, Type nullableType, string dataTypeName, TypeInfoFactory createInfo,
-        Func<TypeInfoMapping, PgTypeInfo, PgConverter> nullableConverter, Func<TypeInfoMapping, TypeInfoMapping>? configure)
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableBinaryWrap,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableTextWrap,
+        Func<TypeInfoMapping, TypeInfoMapping>? configure)
     {
         var mapping = new TypeInfoMapping(type, dataTypeName, createInfo);
         mapping = configure?.Invoke(mapping) ?? mapping;
+        _items.Add(mapping);
         if (type != typeof(object) && mapping.MatchRequirement is MatchRequirement.DataTypeName or MatchRequirement.Single && !TryGetMapping(typeof(object), mapping.DataTypeName, out _))
             _items.Add(new TypeInfoMapping(typeof(object), dataTypeName,
-                CreateComposedFactory(type, mapping, static (_, info) => info.GetResolution().Converter, copyPreferredFormat: true))
+                CreateComposedFactory(type, mapping,
+                    binaryWrap: static (_, c) => c.GetConverter(DataFormat.Binary),
+                    textWrap: static (_, c) => c.GetConverter(DataFormat.Text),
+                    copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement
             });
-        _items.Add(mapping);
         _items.Add(new TypeInfoMapping(nullableType, dataTypeName,
-            CreateComposedFactory(nullableType, mapping, nullableConverter, copyPreferredFormat: true))
+            CreateComposedFactory(nullableType, mapping,
+                binaryWrap: nullableBinaryWrap,
+                textWrap: nullableTextWrap,
+                copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement,
                 TypeMatchPredicate = mapping.TypeMatchPredicate is not null
@@ -466,16 +542,19 @@ public sealed class TypeInfoMappingCollection
 
     // Lives outside to prevent capture of TElement.
     void AddStructArrayType(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping, Type type, Type nullableType,
-        Func<TypeInfoMapping, PgTypeInfo, PgConverter> converter, Func<TypeInfoMapping, PgTypeInfo, PgConverter> nullableConverter,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> converter, Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableConverter,
         Func<Type?, bool>? typeMatchPredicate, Func<Type?, bool>? nullableTypeMatchPredicate, bool suppressObjectMapping)
     {
         var arrayDataTypeName = GetArrayDataTypeName(elementMapping.DataTypeName);
-        var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping, converter))
+        // PG arrays are binary-only; only the binary slot is filled.
+        var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping,
+            binaryWrap: converter, supportsReading: true))
         {
             MatchRequirement = elementMapping.MatchRequirement,
             TypeMatchPredicate = typeMatchPredicate
         };
-        var nullableArrayMapping = new TypeInfoMapping(nullableType, arrayDataTypeName, CreateComposedFactory(nullableType, nullableElementMapping, nullableConverter))
+        var nullableArrayMapping = new TypeInfoMapping(nullableType, arrayDataTypeName, CreateComposedFactory(nullableType, nullableElementMapping,
+            binaryWrap: nullableConverter, supportsReading: true))
         {
             MatchRequirement = arrayMapping.MatchRequirement,
             TypeMatchPredicate = nullableTypeMatchPredicate
@@ -501,45 +580,67 @@ public sealed class TypeInfoMappingCollection
                 };
             }) { MatchRequirement = MatchRequirement.DataTypeName });
 
-        PgTypeInfo CreateComposedPerInstance(PgTypeInfo innerTypeInfo, PgTypeInfo nullableInnerTypeInfo, string dataTypeName)
+        PgTypeInfo CreateComposedPerInstance(PgTypeInfo innerInfo, PgTypeInfo nullableInnerInfo, string dataTypeName)
         {
             var converter =
                 new PolymorphicArrayConverter<Array>(
-                    innerTypeInfo.GetResolution().GetConverter<Array>(),
-                    nullableInnerTypeInfo.GetResolution().GetConverter<Array>());
+                    (PgConverter<Array>)((PgConcreteTypeInfo)innerInfo).GetConverter(DataFormat.Binary),
+                    (PgConverter<Array>)((PgConcreteTypeInfo)nullableInnerInfo).GetConverter(DataFormat.Binary));
 
-            return new PgTypeInfo(innerTypeInfo.Options, converter,
-                innerTypeInfo.Options.GetCanonicalTypeId(new DataTypeName(dataTypeName)), unboxedType: typeof(Array)) { SupportsWriting = false };
+            return PgConcreteTypeInfo.Create(innerInfo.Options, converter,
+                innerInfo.Options.GetCanonicalTypeId(new DataTypeName(dataTypeName)), requestedType: typeof(object), supportsWriting: false);
         }
     }
 
-    public void AddResolverStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool isDefault = false) where T : struct
-        => AddResolverStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverterResolver<T>(innerInfo), GetDefaultConfigure(isDefault));
+    public void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool isDefault = false) where T : struct
+        => AddProviderStructType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, GetDefaultConfigure(isDefault));
 
-    public void AddResolverStructType<T>(string dataTypeName, TypeInfoFactory createInfo, MatchRequirement matchRequirement) where T : struct
-        => AddResolverStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverterResolver<T>(innerInfo), GetDefaultConfigure(matchRequirement));
+    public void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, MatchRequirement matchRequirement) where T : struct
+        => AddProviderStructType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, GetDefaultConfigure(matchRequirement));
 
-    public void AddResolverStructType<T>(string dataTypeName, TypeInfoFactory createInfo, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : struct
-        => AddResolverStructType(typeof(T), typeof(T?), dataTypeName, createInfo,
-            static (_, innerInfo) => new NullableConverterResolver<T>(innerInfo), configure);
+    public void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : struct
+        => AddProviderStructType<T>(dataTypeName, createInfo, pgTypeIdClassified: false, configure);
+
+    // pgTypeIdClassified: see AddProviderType<T>(..., bool pgTypeIdClassified, ...) for the contract.
+    internal void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, bool isDefault = false) where T : struct
+        => AddProviderStructType<T>(dataTypeName, createInfo, pgTypeIdClassified, GetDefaultConfigure(isDefault));
+
+    internal void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, MatchRequirement matchRequirement) where T : struct
+        => AddProviderStructType<T>(dataTypeName, createInfo, pgTypeIdClassified, GetDefaultConfigure(matchRequirement));
+
+    internal void AddProviderStructType<T>(string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified, Func<TypeInfoMapping, TypeInfoMapping>? configure) where T : struct
+        => AddProviderStructType(typeof(T), typeof(T?), dataTypeName, createInfo, pgTypeIdClassified,
+            static (_, innerInfo) => new NullableTypeInfoProvider<T>(innerInfo),
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Binary)),
+            static (_, c) => new NullableConverter<T>((PgConverter<T>)c.GetConverter(DataFormat.Text)),
+            configure);
 
     // Lives outside to prevent capture of T.
-    void AddResolverStructType(Type type, Type nullableType, string dataTypeName, TypeInfoFactory createInfo,
-        Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> nullableConverter, Func<TypeInfoMapping, TypeInfoMapping>? configure)
+    void AddProviderStructType(Type type, Type nullableType, string dataTypeName, TypeInfoFactory createInfo, bool pgTypeIdClassified,
+        Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> nullableProviderConverter,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableConcreteBinaryWrap,
+        Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableConcreteTextWrap,
+        Func<TypeInfoMapping, TypeInfoMapping>? configure)
     {
-        var mapping = new TypeInfoMapping(type, dataTypeName, createInfo);
+        var factory = pgTypeIdClassified ? WrapForErasure(createInfo) : createInfo;
+        var mapping = new TypeInfoMapping(type, dataTypeName, factory);
         mapping = configure?.Invoke(mapping) ?? mapping;
         if (type != typeof(object) && mapping.MatchRequirement is MatchRequirement.DataTypeName or MatchRequirement.Single && !TryGetMapping(typeof(object), mapping.DataTypeName, out _))
             _items.Add(new TypeInfoMapping(typeof(object), dataTypeName,
-                CreateComposedFactory(type, mapping, static (_, info) => info.GetConverterResolver(), copyPreferredFormat: true))
+                CreateComposedFactory(type, mapping,
+                    static (_, info) => PgProviderTypeInfo.GetProvider(info),
+                    concreteBinaryWrap: static (_, c) => c.GetConverter(DataFormat.Binary),
+                    concreteTextWrap: static (_, c) => c.GetConverter(DataFormat.Text),
+                    copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement
             });
         _items.Add(mapping);
         _items.Add(new TypeInfoMapping(nullableType, dataTypeName,
-            CreateComposedFactory(nullableType, mapping, nullableConverter, copyPreferredFormat: true))
+            CreateComposedFactory(nullableType, mapping, nullableProviderConverter,
+                concreteBinaryWrap: nullableConcreteBinaryWrap,
+                concreteTextWrap: nullableConcreteTextWrap,
+                copyPreferredFormat: true))
             {
                 MatchRequirement = mapping.MatchRequirement,
                 TypeMatchPredicate = mapping.TypeMatchPredicate is not null
@@ -550,16 +651,16 @@ public sealed class TypeInfoMappingCollection
             });
     }
 
-    public void AddResolverStructArrayType<TElement>(string elementDataTypeName) where TElement : struct
-        => AddResolverStructArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), GetMapping(typeof(TElement?), elementDataTypeName), suppressObjectMapping: false);
+    public void AddProviderStructArrayType<TElement>(string elementDataTypeName) where TElement : struct
+        => AddProviderStructArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), GetMapping(typeof(TElement?), elementDataTypeName), suppressObjectMapping: false);
 
-    public void AddResolverStructArrayType<TElement>(string elementDataTypeName, bool suppressObjectMapping) where TElement : struct
-        => AddResolverStructArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), GetMapping(typeof(TElement?), elementDataTypeName), suppressObjectMapping);
+    public void AddProviderStructArrayType<TElement>(string elementDataTypeName, bool suppressObjectMapping) where TElement : struct
+        => AddProviderStructArrayType<TElement>(GetMapping(typeof(TElement), elementDataTypeName), GetMapping(typeof(TElement?), elementDataTypeName), suppressObjectMapping);
 
-    public void AddResolverStructArrayType<TElement>(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping) where TElement : struct
-        => AddResolverStructArrayType<TElement>(elementMapping, nullableElementMapping, suppressObjectMapping: false);
+    public void AddProviderStructArrayType<TElement>(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping) where TElement : struct
+        => AddProviderStructArrayType<TElement>(elementMapping, nullableElementMapping, suppressObjectMapping: false);
 
-    public void AddResolverStructArrayType<TElement>(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping, bool suppressObjectMapping) where TElement : struct
+    public void AddProviderStructArrayType<TElement>(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping, bool suppressObjectMapping) where TElement : struct
     {
         // Always use a predicate to match all dimensions.
         var arrayTypeMatchPredicate = GetArrayTypeMatchPredicate(elementMapping.TypeMatchPredicate ?? (static type => type is null || type == typeof(TElement)));
@@ -571,29 +672,36 @@ public sealed class TypeInfoMappingCollection
 
         var arrayDataTypeName = GetArrayDataTypeName(elementMapping.DataTypeName);
 
-        AddResolverStructArrayType(elementMapping, nullableElementMapping, typeof(TElement[]), typeof(TElement?[]),
-            CreateArrayBasedConverterResolver<TElement>,
-            CreateArrayBasedConverterResolver<TElement?>, suppressObjectMapping: suppressObjectMapping || TryGetMapping(typeof(object), arrayDataTypeName, out _), arrayTypeMatchPredicate, nullableArrayTypeMatchPredicate);
+        AddProviderStructArrayType(elementMapping, nullableElementMapping, typeof(TElement[]), typeof(TElement?[]),
+            CreateArrayBasedTypeInfoProvider<TElement>, CreateArrayBasedConverter<TElement>,
+            CreateArrayBasedTypeInfoProvider<TElement?>, CreateArrayBasedConverter<TElement?>,
+            suppressObjectMapping: suppressObjectMapping || TryGetMapping(typeof(object), arrayDataTypeName, out _), arrayTypeMatchPredicate, nullableArrayTypeMatchPredicate);
 
         // Don't add the object converter for the list based converter.
-        AddResolverStructArrayType(elementMapping, nullableElementMapping, typeof(IList<TElement>), typeof(IList<TElement?>),
-            CreateListBasedConverterResolver<TElement>,
-            CreateListBasedConverterResolver<TElement?>, suppressObjectMapping: true, listTypeMatchPredicate, nullableListTypeMatchPredicate);
+        AddProviderStructArrayType(elementMapping, nullableElementMapping, typeof(IList<TElement>), typeof(IList<TElement?>),
+            CreateListBasedTypeInfoProvider<TElement>, CreateListBasedConverter<TElement>,
+            CreateListBasedTypeInfoProvider<TElement?>, CreateListBasedConverter<TElement?>,
+            suppressObjectMapping: true, listTypeMatchPredicate, nullableListTypeMatchPredicate);
     }
 
     // Lives outside to prevent capture of TElement.
-    void AddResolverStructArrayType(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping, Type type, Type nullableType,
-            Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> converter, Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> nullableConverter,
+    void AddProviderStructArrayType(TypeInfoMapping elementMapping, TypeInfoMapping nullableElementMapping, Type type, Type nullableType,
+            Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> providerConverter,
+            Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> concreteConverter,
+            Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> nullableProviderConverter,
+            Func<TypeInfoMapping, PgConcreteTypeInfo, PgConverter> nullableConcreteConverter,
             bool suppressObjectMapping, Func<Type?, bool>? typeMatchPredicate, Func<Type?, bool>? nullableTypeMatchPredicate)
         {
             var arrayDataTypeName = GetArrayDataTypeName(elementMapping.DataTypeName);
 
-            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping, converter))
+            var arrayMapping = new TypeInfoMapping(type, arrayDataTypeName, CreateComposedFactory(type, elementMapping,
+                providerConverter, concreteBinaryWrap: concreteConverter, supportsReading: true))
             {
                 MatchRequirement = elementMapping.MatchRequirement,
                 TypeMatchPredicate = typeMatchPredicate
             };
-            var nullableArrayMapping = new TypeInfoMapping(nullableType, arrayDataTypeName, CreateComposedFactory(nullableType, nullableElementMapping, nullableConverter))
+            var nullableArrayMapping = new TypeInfoMapping(nullableType, arrayDataTypeName, CreateComposedFactory(nullableType, nullableElementMapping,
+                nullableProviderConverter, concreteBinaryWrap: nullableConcreteConverter, supportsReading: true))
             {
                 MatchRequirement = elementMapping.MatchRequirement,
                 TypeMatchPredicate = nullableTypeMatchPredicate
@@ -616,32 +724,50 @@ public sealed class TypeInfoMappingCollection
                     _ => throw new ArgumentOutOfRangeException()
                 }) { MatchRequirement = MatchRequirement.DataTypeName });
 
-            PgTypeInfo CreateComposedPerInstance(PgTypeInfo innerTypeInfo, PgTypeInfo nullableInnerTypeInfo, string dataTypeName)
+            PgTypeInfo CreateComposedPerInstance(PgTypeInfo innerInfo, PgTypeInfo nullableInnerInfo, string dataTypeName)
             {
-                var resolver =
-                    new PolymorphicArrayConverterResolver<Array>((PgResolverTypeInfo)innerTypeInfo,
-                        (PgResolverTypeInfo)nullableInnerTypeInfo);
+                // When both inner array typeinfos were erased to concretes (pgTypeIdClassified element provider
+                // with a decided pgTypeId), polymorphic dispatch is just between two concrete array converters —
+                // build the PolymorphicArrayConverter directly without wrapping back into a provider.
+                if (innerInfo is PgConcreteTypeInfo innerConcrete && nullableInnerInfo is PgConcreteTypeInfo nullableInnerConcrete)
+                {
+                    var concreteConverter = new PolymorphicArrayConverter<Array>(
+                        (PgConverter<Array>)innerConcrete.GetConverter(DataFormat.Binary), (PgConverter<Array>)nullableInnerConcrete.GetConverter(DataFormat.Binary));
+                    return PgConcreteTypeInfo.Create(innerInfo.Options, concreteConverter,
+                        innerInfo.Options.GetCanonicalTypeId(new DataTypeName(dataTypeName)), requestedType: typeof(object), supportsWriting: false);
+                }
 
-                return new PgResolverTypeInfo(innerTypeInfo.Options, resolver,
-                    innerTypeInfo.Options.GetCanonicalTypeId(new DataTypeName(dataTypeName))) { SupportsWriting = false };
+                var provider =
+                    new PolymorphicArrayTypeInfoProvider<Array>((PgProviderTypeInfo)innerInfo,
+                        (PgProviderTypeInfo)nullableInnerInfo, isCompositionalUnit: true);
+
+                return PgProviderTypeInfo.Create(innerInfo.Options, provider,
+                    innerInfo.Options.GetCanonicalTypeId(new DataTypeName(dataTypeName)), requestedType: typeof(object));
             }
         }
 
-    public void AddPolymorphicResolverArrayType(string elementDataTypeName, Func<PgSerializerOptions, Func<PgConverterResolution, PgConverter>> elementToArrayConverterFactory)
-        => AddPolymorphicResolverArrayType(GetMapping(typeof(object), elementDataTypeName), elementToArrayConverterFactory);
+    internal void AddPolymorphicProviderArrayType(string elementDataTypeName, Func<PgSerializerOptions, Func<PgConcreteTypeInfo, PgConverter>> elementToArrayConverterFactory)
+        => AddPolymorphicProviderArrayType(GetMapping(typeof(object), elementDataTypeName), elementToArrayConverterFactory);
 
-    public void AddPolymorphicResolverArrayType(TypeInfoMapping elementMapping, Func<PgSerializerOptions, Func<PgConverterResolution, PgConverter>> elementToArrayConverterFactory)
+    internal void AddPolymorphicProviderArrayType(TypeInfoMapping elementMapping, Func<PgSerializerOptions, Func<PgConcreteTypeInfo, PgConverter>> elementToArrayConverterFactory)
     {
-        AddPolymorphicResolverArrayType(elementMapping, typeof(object),
-            (mapping, elemInfo) => new ArrayPolymorphicConverterResolver(
-                elemInfo.Options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName)), elemInfo, elementToArrayConverterFactory(elemInfo.Options))
+        AddPolymorphicProviderArrayType(elementMapping, typeof(object),
+            (mapping, elementInfo) => new PolymorphicArrayTypeInfoProvider(
+                elementInfo.Options.GetCanonicalTypeId(new DataTypeName(mapping.DataTypeName)), elementInfo, elementToArrayConverterFactory(elementInfo.Options), isCompositionalUnit: true)
         , null);
 
-        void AddPolymorphicResolverArrayType(TypeInfoMapping elementMapping, Type type, Func<TypeInfoMapping, PgResolverTypeInfo, PgConverterResolver> converter, Func<Type?, bool>? typeMatchPredicate)
+        void AddPolymorphicProviderArrayType(TypeInfoMapping elementMapping, Type type, Func<TypeInfoMapping, PgProviderTypeInfo, PgConcreteTypeInfoProvider> converter, Func<Type?, bool>? typeMatchPredicate)
         {
             var arrayDataTypeName = GetArrayDataTypeName(elementMapping.DataTypeName);
             var mapping = new TypeInfoMapping(type, arrayDataTypeName,
-                CreateComposedFactory(typeof(Array), elementMapping, converter, supportsWriting: false))
+                CreateComposedFactory(typeof(Array), elementMapping,
+                    converter,
+                    // Polymorphism only makes sense over a provider element; if the element provider was erased
+                    // to a concrete (pgTypeIdClassified), there's no polymorphism left to express. Today's
+                    // polymorphic elements are unclassified object-shape providers (e.g. LateBindingTypeInfoProvider),
+                    // so this path isn't reached.
+                    static (_, _) => throw new InvalidOperationException("Polymorphic provider arrays do not support pgTypeIdClassified element providers."),
+                    supportsReading: true, supportsWriting: false))
             {
                 MatchRequirement = elementMapping.MatchRequirement,
                 TypeMatchPredicate = typeMatchPredicate
@@ -688,45 +814,41 @@ public sealed class TypeInfoMappingCollection
             ? DataTypeName.ValidatedName(dataTypeName).ToArrayName().Value
             : "_" + DataTypeName.FromDisplayName(dataTypeName).UnqualifiedName;
 
-    static ArrayBasedArrayConverter<Array, TElement> CreateArrayBasedConverter<TElement>(TypeInfoMapping mapping, PgTypeInfo elemInfo)
+    static ArrayConverter<Array> CreateArrayBasedConverter<TElement>(TypeInfoMapping mapping, PgTypeInfo elemInfo)
     {
-        if (!elemInfo.IsBoxing)
-            return new ArrayBasedArrayConverter<Array, TElement>(elemInfo.GetResolution(), mapping.Type);
+        if (!elemInfo.HasExactType)
+            ThrowRequiresExactType(provider: false);
 
-        ThrowBoxingNotSupported(resolver: false);
-        return default;
+        return ArrayConverter<Array>.CreateArrayBased<TElement>((PgConcreteTypeInfo)elemInfo, mapping.Type);
     }
 
-    static ListBasedArrayConverter<IList<TElement>, TElement> CreateListBasedConverter<TElement>(TypeInfoMapping mapping, PgTypeInfo elemInfo)
+    static ArrayConverter<IList<TElement>> CreateListBasedConverter<TElement>(TypeInfoMapping mapping, PgTypeInfo elemInfo)
     {
-        if (!elemInfo.IsBoxing)
-            return new ListBasedArrayConverter<IList<TElement>, TElement>(elemInfo.GetResolution());
+        if (!elemInfo.HasExactType)
+            ThrowRequiresExactType(provider: false);
 
-        ThrowBoxingNotSupported(resolver: false);
-        return default;
+        return ArrayConverter<IList<TElement>>.CreateListBased<TElement>((PgConcreteTypeInfo)elemInfo);
     }
 
-    static ArrayConverterResolver<Array, TElement> CreateArrayBasedConverterResolver<TElement>(TypeInfoMapping mapping, PgResolverTypeInfo elemInfo)
+    static ArrayTypeInfoProvider<Array, TElement> CreateArrayBasedTypeInfoProvider<TElement>(TypeInfoMapping mapping, PgProviderTypeInfo elemInfo)
     {
-        if (!elemInfo.IsBoxing)
-            return new ArrayConverterResolver<Array, TElement>(elemInfo, mapping.Type);
+        if (!elemInfo.HasExactType)
+            ThrowRequiresExactType(provider: true);
 
-        ThrowBoxingNotSupported(resolver: true);
-        return default;
+        return new ArrayTypeInfoProvider<Array, TElement>(elemInfo, mapping.Type);
     }
 
-    static ArrayConverterResolver<IList<TElement>, TElement> CreateListBasedConverterResolver<TElement>(TypeInfoMapping mapping, PgResolverTypeInfo elemInfo)
+    static ArrayTypeInfoProvider<IList<TElement>, TElement> CreateListBasedTypeInfoProvider<TElement>(TypeInfoMapping mapping, PgProviderTypeInfo elemInfo)
     {
-        if (!elemInfo.IsBoxing)
-            return new ArrayConverterResolver<IList<TElement>, TElement>(elemInfo, mapping.Type);
+        if (!elemInfo.HasExactType)
+            ThrowRequiresExactType(provider: true);
 
-        ThrowBoxingNotSupported(resolver: true);
-        return default;
+        return new ArrayTypeInfoProvider<IList<TElement>, TElement>(elemInfo, mapping.Type);
     }
 
     [DoesNotReturn]
-    static void ThrowBoxingNotSupported(bool resolver)
-        => throw new InvalidOperationException($"Boxing converters are not supported, manually construct a mapping over a casting converter{(resolver ? " resolver" : "")} instead.");
+    static void ThrowRequiresExactType(bool provider)
+        => throw new InvalidOperationException($"An exact-type info is required here; manually construct a mapping over a casting converter{(provider ? " type info provider" : "")} instead.");
 }
 
 [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
@@ -763,11 +885,7 @@ public static class TypeInfoMappingHelpers
     /// <param name="converter">The converter to create a PgTypeInfo for.</param>
     /// <returns>The created info instance.</returns>
     public static PgTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverter converter)
-        => new(options, converter, new DataTypeName(mapping.DataTypeName))
-        {
-            PreferredFormat = null,
-            SupportsWriting = true
-        };
+        => PgConcreteTypeInfo.Create(options, converter, new DataTypeName(mapping.DataTypeName));
 
     /// <summary>
     /// Creates a PgTypeInfo from a mapping, options, and a converter.
@@ -776,46 +894,51 @@ public static class TypeInfoMappingHelpers
     /// <param name="options">The options to use.</param>
     /// <param name="converter">The converter to create a PgTypeInfo for.</param>
     /// <param name="preferredFormat">Whether to prefer a specific data format for this info, when null it defaults to the most suitable format.</param>
-    /// <param name="supportsWriting">Whether the converters returned from the given converter resolver support writing.</param>
+    /// <param name="supportsWriting">Whether the converters returned from the given provider support writing.</param>
     /// <returns>The created info instance.</returns>
     public static PgTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverter converter, DataFormat? preferredFormat = null, bool supportsWriting = true)
-        => new(options, converter, new DataTypeName(mapping.DataTypeName))
-        {
-            PreferredFormat = preferredFormat,
-            SupportsWriting = supportsWriting
-        };
+        => PgConcreteTypeInfo.Create(options, converter, new DataTypeName(mapping.DataTypeName),
+            preferredFormat: preferredFormat, supportsWriting: supportsWriting);
+
+    // NOTE: This method exists since 11.0 to be able to deprecate the method below that has optional arguments in 12.0 (potentially removing it directly or in 13.0).
+    /// <summary>
+    /// Creates a PgTypeInfo from a mapping, options, and explicit per-format converters.
+    /// </summary>
+    /// <param name="mapping">The mapping to create an info for.</param>
+    /// <param name="options">The options to use.</param>
+    /// <param name="binary">The converter handling the binary wire format.</param>
+    /// <param name="text">The converter handling the text wire format.</param>
+    /// <returns>The created info instance.</returns>
+    public static PgTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverter binary, PgConverter text)
+        => PgConcreteTypeInfo.Create(options, binary, text, new DataTypeName(mapping.DataTypeName));
+
+    /// <summary>
+    /// Creates a PgTypeInfo from a mapping, options, and explicit per-format converters.
+    /// </summary>
+    /// <param name="mapping">The mapping to create an info for.</param>
+    /// <param name="options">The options to use.</param>
+    /// <param name="binary">The converter handling the binary wire format.</param>
+    /// <param name="text">The converter handling the text wire format.</param>
+    /// <param name="preferredFormat">Whether to prefer a specific data format for this info, when null it defaults to the most suitable format.</param>
+    /// <param name="supportsWriting">Whether the converters returned from the given provider support writing.</param>
+    /// <returns>The created info instance.</returns>
+    public static PgTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverter binary, PgConverter text, DataFormat? preferredFormat = null, bool supportsWriting = true)
+        => PgConcreteTypeInfo.Create(options, binary, text, new DataTypeName(mapping.DataTypeName),
+            preferredFormat: preferredFormat, supportsWriting: supportsWriting);
 
     // NOTE: This method exists since 9.0 to be able to deprecate the method below that has optional arguments in 10.0 (potentially removing it directly or in 11.0).
     // It reduces how binary breaking that change will be if this method would not be there to be picked for the most common invocations.
     /// <summary>
-    /// Creates a PgResolverTypeInfo from a mapping, options, and a converter resolver.
+    /// Creates a PgProviderTypeInfo from a mapping, options, and a provider.
     /// </summary>
     /// <param name="mapping">The mapping to create an info for.</param>
     /// <param name="options">The options to use.</param>
-    /// <param name="resolver">The resolver to create a PgResolverTypeInfo for.</param>
-    /// <param name="includeDataTypeName">Whether to pass mapping.DataTypeName to the PgResolverTypeInfo constructor, mandatory when TypeInfoFactory(..., requiresDataTypeName: true).</param>
+    /// <param name="provider">The provider to create a PgProviderTypeInfo for.</param>
+    /// <param name="includeDataTypeName">Whether to pass mapping.DataTypeName to the PgProviderTypeInfo constructor, mandatory when TypeInfoFactory(..., requiresDataTypeName: true).</param>
     /// <returns>The created info instance.</returns>
-    public static PgResolverTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverterResolver resolver, bool includeDataTypeName)
-        => new(options, resolver, includeDataTypeName ? new DataTypeName(mapping.DataTypeName) : null)
-        {
-            PreferredFormat = null,
-            SupportsWriting = true
-        };
-
-    /// <summary>
-    /// Creates a PgResolverTypeInfo from a mapping, options, and a converter resolver.
-    /// </summary>
-    /// <param name="mapping">The mapping to create an info for.</param>
-    /// <param name="options">The options to use.</param>
-    /// <param name="resolver">The converter resolver to create a PgResolverTypeInfo for.</param>
-    /// <param name="includeDataTypeName">Whether to pass mapping.DataTypeName to the PgResolverTypeInfo constructor, mandatory when TypeInfoFactory(..., requiresDataTypeName: true).</param>
-    /// <param name="preferredFormat">Whether to prefer a specific data format for this info, when null it defaults to the most suitable format.</param>
-    /// <param name="supportsWriting">Whether the converters returned from the given converter resolver support writing.</param>
-    /// <returns>The created info instance.</returns>
-    public static PgResolverTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConverterResolver resolver, bool includeDataTypeName, DataFormat? preferredFormat = null, bool supportsWriting = true)
-        => new(options, resolver, includeDataTypeName ? new DataTypeName(mapping.DataTypeName) : null)
-        {
-            PreferredFormat = preferredFormat,
-            SupportsWriting = supportsWriting
-        };
+    public static PgTypeInfo CreateInfo(this TypeInfoMapping mapping, PgSerializerOptions options, PgConcreteTypeInfoProvider provider, bool includeDataTypeName)
+    {
+        PgTypeId? pgTypeId = includeDataTypeName ? new PgTypeId(new DataTypeName(mapping.DataTypeName)) : null;
+        return PgProviderTypeInfo.Create(options, provider, pgTypeId);
+    }
 }

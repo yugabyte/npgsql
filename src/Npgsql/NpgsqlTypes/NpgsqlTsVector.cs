@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Text;
@@ -11,6 +11,11 @@ namespace YBNpgsqlTypes;
 /// </summary>
 public sealed class NpgsqlTsVector : IEnumerable<NpgsqlTsVector.Lexeme>, IEquatable<NpgsqlTsVector>
 {
+    /// <summary>
+    /// Represents an empty tsvector.
+    /// </summary>
+    public static readonly NpgsqlTsVector Empty = new NpgsqlTsVector([], noCheck: true);
+
     readonly List<Lexeme> _lexemes;
 
     internal NpgsqlTsVector(List<Lexeme> lexemes, bool noCheck = false)
@@ -76,8 +81,7 @@ public sealed class NpgsqlTsVector : IEnumerable<NpgsqlTsVector.Lexeme>, IEquata
     [Obsolete("Client-side parsing of NpgsqlTsVector is unreliable and cannot fully duplicate the PostgreSQL logic. Use PG functions instead (e.g. to_tsvector)")]
     public static NpgsqlTsVector Parse(string value)
     {
-        if (value == null)
-            throw new ArgumentNullException(nameof(value));
+        ArgumentNullException.ThrowIfNull(value);
 
         var lexemes = new List<Lexeme>();
         var pos = 0;

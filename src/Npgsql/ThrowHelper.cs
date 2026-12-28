@@ -1,4 +1,4 @@
-﻿using YBNpgsql.BackendMessages;
+using YBNpgsql.BackendMessages;
 using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -19,6 +19,10 @@ static class ThrowHelper
     [DoesNotReturn]
     internal static void ThrowArgumentOutOfRangeException(string paramName, string message, object argument)
         => throw new ArgumentOutOfRangeException(paramName, string.Format(message, argument));
+
+    [DoesNotReturn]
+    internal static void ThrowUnreachableException(string? message = null)
+        => throw new UnreachableException(message);
 
     [DoesNotReturn]
     internal static void ThrowUnreachableException(string message, object argument)
@@ -61,6 +65,10 @@ static class ThrowHelper
         throw new InvalidCastException(message);
 
     [DoesNotReturn]
+    internal static void ThrowInvalidCastException(string message, Exception innerException) =>
+        throw new InvalidCastException(message, innerException);
+
+    [DoesNotReturn]
     internal static void ThrowInvalidCastException_NoValue() =>
         throw new InvalidCastException("Field is null.");
 
@@ -89,10 +97,6 @@ static class ThrowHelper
         => throw new ArgumentException(message, paramName);
 
     [DoesNotReturn]
-    internal static void ThrowArgumentNullException(string paramName)
-        => throw new ArgumentNullException(paramName);
-
-    [DoesNotReturn]
     internal static void ThrowArgumentNullException(string message, string paramName)
         => throw new ArgumentNullException(paramName, message);
 
@@ -101,7 +105,7 @@ static class ThrowHelper
         => throw new IndexOutOfRangeException(message);
 
     [DoesNotReturn]
-    internal static void ThrowIndexOutOfRangeException(string message, object argument)
+    internal static void ThrowIndexOutOfRangeException(string message, int argument)
         => throw new IndexOutOfRangeException(string.Format(message, argument));
 
     [DoesNotReturn]

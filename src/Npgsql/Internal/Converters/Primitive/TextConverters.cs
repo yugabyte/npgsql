@@ -11,77 +11,88 @@ using System.Threading.Tasks;
 // ReSharper disable once CheckNamespace
 namespace YBNpgsql.Internal.Converters;
 
-abstract class StringBasedTextConverter<T>(Encoding encoding) : PgStreamingConverter<T>
+static class TextConverter
 {
-    public override T Read(PgReader reader)
-        => Read(async: false, reader, encoding).GetAwaiter().GetResult();
+    public static PgConverter<string> CreateStringConverter()
+        => new StringBasedTextConverter<string, StringConversion>();
 
-    public override ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
-        => Read(async: true, reader, encoding, cancellationToken);
+    public static PgConverter<ReadOnlyMemory<char>> CreateReadOnlyMemoryConverter()
+        => new StringBasedTextConverter<ReadOnlyMemory<char>, ReadOnlyMemoryConversion>();
 
-    public override Size GetSize(SizeContext context, T value, ref object? writeState)
-        => TextConverter.GetSize(ref context, ConvertTo(value), encoding);
-
-    public override void Write(PgWriter writer, T value)
-        => writer.WriteChars(ConvertTo(value).Span, encoding);
-
-    public override ValueTask WriteAsync(PgWriter writer, T value, CancellationToken cancellationToken = default)
-        => writer.WriteCharsAsync(ConvertTo(value), encoding, cancellationToken);
-
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
+    sealed class StringBasedTextConverter<T, TConv> : PgStreamingConverter<T>
+        where TConv : struct, IStringConversion<T>
     {
-        bufferRequirements = BufferRequirements.None;
-        return format is DataFormat.Binary or DataFormat.Text;
-    }
+        public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+            => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Streaming };
 
-    protected abstract ReadOnlyMemory<char> ConvertTo(T value);
-    protected abstract T ConvertFrom(string value);
-
-    ValueTask<T> Read(bool async, PgReader reader, Encoding encoding, CancellationToken cancellationToken = default)
-    {
-        return async
-            ? ReadAsync(reader, encoding, cancellationToken)
-            : new(ConvertFrom(encoding.GetString(reader.ReadBytes(reader.CurrentRemaining))));
+        public override T Read(PgReader reader)
+        {
+            var encoding = reader.ConversionContext.TextEncoding;
+            var bytes = reader.ReadBytes(reader.CurrentRemaining);
+            return TConv.ConvertFrom(
+                ReferenceEquals(encoding, PgSerializerOptions.DefaultUtf8Encoding)
+                    ? PgSerializerOptions.DefaultUtf8Encoding.GetString(bytes)
+                    : encoding.GetString(bytes));
+        }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        async ValueTask<T> ReadAsync(PgReader reader, Encoding encoding, CancellationToken cancellationToken)
-            => ConvertFrom(encoding.GetString(await reader.ReadBytesAsync(reader.CurrentRemaining, cancellationToken).ConfigureAwait(false)));
+        public override async ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
+        {
+            var encoding = reader.ConversionContext.TextEncoding;
+            var bytes = await reader.ReadBytesAsync(reader.CurrentRemaining, cancellationToken).ConfigureAwait(false);
+            return TConv.ConvertFrom(
+                ReferenceEquals(encoding, PgSerializerOptions.DefaultUtf8Encoding)
+                    ? PgSerializerOptions.DefaultUtf8Encoding.GetString(bytes)
+                    : encoding.GetString(bytes));
+        }
+
+        protected override Size BindValue(in BindContext context, T value, ref object? writeState)
+            => TextConverterHelpers.BindValue(context, TConv.ConvertTo(value), context.ConversionContext.TextEncoding);
+
+        public override void Write(PgWriter writer, T value)
+            => writer.WriteChars(TConv.ConvertTo(value).Span, writer.ConversionContext.TextEncoding);
+
+        public override ValueTask WriteAsync(PgWriter writer, T value, CancellationToken cancellationToken = default)
+            => writer.WriteCharsAsync(TConv.ConvertTo(value), writer.ConversionContext.TextEncoding, cancellationToken);
+    }
+
+    interface IStringConversion<T>
+    {
+        static abstract ReadOnlyMemory<char> ConvertTo(T value);
+        static abstract T ConvertFrom(string value);
+    }
+
+    struct ReadOnlyMemoryConversion : IStringConversion<ReadOnlyMemory<char>>
+    {
+        public static ReadOnlyMemory<char> ConvertTo(ReadOnlyMemory<char> value) => value;
+        public static ReadOnlyMemory<char> ConvertFrom(string value) => value.AsMemory();
+    }
+
+    struct StringConversion : IStringConversion<string>
+    {
+        public static ReadOnlyMemory<char> ConvertTo(string value) => value.AsMemory();
+        public static string ConvertFrom(string value) => value;
     }
 }
 
-sealed class ReadOnlyMemoryTextConverter(Encoding encoding) : StringBasedTextConverter<ReadOnlyMemory<char>>(encoding)
-{
-    protected override ReadOnlyMemory<char> ConvertTo(ReadOnlyMemory<char> value) => value;
-    protected override ReadOnlyMemory<char> ConvertFrom(string value) => value.AsMemory();
-}
-
-sealed class StringTextConverter(Encoding encoding) : StringBasedTextConverter<string>(encoding)
-{
-    protected override ReadOnlyMemory<char> ConvertTo(string value) => value.AsMemory();
-    protected override string ConvertFrom(string value) => value;
-}
-
-abstract class ArrayBasedTextConverter<T>(Encoding encoding) : PgStreamingConverter<T>
+abstract class ArrayBasedTextConverter<T> : PgStreamingConverter<T>
 {
     public override T Read(PgReader reader)
-        => Read(async: false, reader, encoding).GetAwaiter().GetResult();
+        => Read(async: false, reader, reader.ConversionContext.TextEncoding).GetAwaiter().GetResult();
     public override ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
-        => Read(async: true, reader, encoding);
+        => Read(async: true, reader, reader.ConversionContext.TextEncoding);
 
-    public override Size GetSize(SizeContext context, T value, ref object? writeState)
-        => TextConverter.GetSize(ref context, ConvertTo(value), encoding);
+    protected override Size BindValue(in BindContext context, T value, ref object? writeState)
+        => TextConverterHelpers.BindValue(context, ConvertTo(value), context.ConversionContext.TextEncoding);
 
     public override void Write(PgWriter writer, T value)
-        => writer.WriteChars(ConvertTo(value).AsSpan(), encoding);
+        => writer.WriteChars(ConvertTo(value).AsSpan(), writer.ConversionContext.TextEncoding);
 
     public override ValueTask WriteAsync(PgWriter writer, T value, CancellationToken cancellationToken = default)
-        => writer.WriteCharsAsync(ConvertTo(value), encoding, cancellationToken);
+        => writer.WriteCharsAsync(ConvertTo(value), writer.ConversionContext.TextEncoding, cancellationToken);
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.None;
-        return format is DataFormat.Binary or DataFormat.Text;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Streaming };
 
     protected abstract ArraySegment<char> ConvertTo(T value);
     protected abstract T ConvertFrom(ArraySegment<char> value);
@@ -96,19 +107,19 @@ abstract class ArrayBasedTextConverter<T>(Encoding encoding) : PgStreamingConver
 
         static ArraySegment<char> GetSegment(ReadOnlySequence<byte> bytes, Encoding encoding)
         {
-            var array = TextConverter.GetChars(encoding, bytes);
+            var array = TextConverterHelpers.GetChars(encoding, bytes);
             return new(array, 0, array.Length);
         }
     }
 }
 
-sealed class CharArraySegmentTextConverter(Encoding encoding) : ArrayBasedTextConverter<ArraySegment<char>>(encoding)
+sealed class CharArraySegmentTextConverter : ArrayBasedTextConverter<ArraySegment<char>>
 {
     protected override ArraySegment<char> ConvertTo(ArraySegment<char> value) => value;
     protected override ArraySegment<char> ConvertFrom(ArraySegment<char> value) => value;
 }
 
-sealed class CharArrayTextConverter(Encoding encoding) : ArrayBasedTextConverter<char[]>(encoding)
+sealed class CharArrayTextConverter : ArrayBasedTextConverter<char[]>
 {
     protected override ArraySegment<char> ConvertTo(char[] value) => new(value, 0, value.Length);
     protected override char[] ConvertFrom(ArraySegment<char> value)
@@ -122,19 +133,16 @@ sealed class CharArrayTextConverter(Encoding encoding) : ArrayBasedTextConverter
     }
 }
 
-sealed class CharTextConverter(Encoding encoding) : PgBufferedConverter<char>
+sealed class CharTextConverter : PgBufferedConverter<char>
 {
-    readonly Size _oneCharMaxByteCount = Size.CreateUpperBound(encoding.GetMaxByteCount(1));
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => new() { BufferRequirements = BufferRequirements.Create(Size.CreateUpperBound(context.ConversionContext.TextEncoding.GetMaxByteCount(1))) };
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
+    public override char Read(PgReader reader)
     {
-        bufferRequirements = BufferRequirements.Create(_oneCharMaxByteCount);
-        return format is DataFormat.Binary or DataFormat.Text;
-    }
-
-    protected override char ReadCore(PgReader reader)
-    {
-        var byteSeq = reader.ReadBytes(Math.Min(_oneCharMaxByteCount.Value, reader.CurrentRemaining));
+        var encoding = reader.ConversionContext.TextEncoding;
+        var maxByteCount = encoding.GetMaxByteCount(1);
+        var byteSeq = reader.ReadBytes(Math.Min(maxByteCount, reader.CurrentRemaining));
         Debug.Assert(byteSeq.IsSingleSegment);
         var bytes = byteSeq.FirstSpan;
 
@@ -147,34 +155,31 @@ sealed class CharTextConverter(Encoding encoding) : PgBufferedConverter<char>
         return destination[0];
     }
 
-    public override Size GetSize(SizeContext context, char value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, char value, ref object? writeState)
     {
         Span<char> spanValue = [value];
-        return encoding.GetByteCount(spanValue);
+        return context.ConversionContext.TextEncoding.GetByteCount(spanValue);
     }
 
-    protected override void WriteCore(PgWriter writer, char value)
+    public override void Write(PgWriter writer, char value)
     {
         Span<char> spanValue = [value];
-        writer.WriteChars(spanValue, encoding);
+        writer.WriteChars(spanValue, writer.ConversionContext.TextEncoding);
     }
 }
 
-sealed class TextReaderTextConverter(Encoding encoding) : PgStreamingConverter<TextReader>
+sealed class TextReaderTextConverter : PgStreamingConverter<TextReader>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.None;
-        return format is DataFormat.Binary or DataFormat.Text;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Streaming };
 
     public override TextReader Read(PgReader reader)
-        => reader.GetTextReader(encoding);
+        => reader.GetTextReader(reader.ConversionContext.TextEncoding);
 
     public override ValueTask<TextReader> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
-        => reader.GetTextReaderAsync(encoding, cancellationToken);
+        => reader.GetTextReaderAsync(reader.ConversionContext.TextEncoding, cancellationToken);
 
-    public override Size GetSize(SizeContext context, TextReader value, ref object? writeState) => throw new NotImplementedException();
+    protected override Size BindValue(in BindContext context, TextReader value, ref object? writeState) => throw new NotImplementedException();
     public override void Write(PgWriter writer, TextReader value) => throw new NotImplementedException();
     public override ValueTask WriteAsync(PgWriter writer, TextReader value, CancellationToken cancellationToken = default) => throw new NotImplementedException();
 }
@@ -185,23 +190,26 @@ readonly struct GetChars(int read)
     public int Read { get; } = read;
 }
 
-sealed class GetCharsTextConverter(Encoding encoding) : PgStreamingConverter<GetChars>
+sealed class GetCharsTextConverter : PgStreamingConverter<GetChars>
 {
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Streaming };
+
     public override GetChars Read(PgReader reader)
-        => reader.CharsReadActive
+        => reader.GetCharsReadActive
             ? ResumableRead(reader)
             : throw new NotSupportedException();
 
     public override ValueTask<GetChars> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
         => throw new NotSupportedException();
 
-    public override Size GetSize(SizeContext context, GetChars value, ref object? writeState) => throw new NotSupportedException();
+    protected override Size BindValue(in BindContext context, GetChars value, ref object? writeState) => throw new NotSupportedException();
     public override void Write(PgWriter writer, GetChars value) => throw new NotSupportedException();
     public override ValueTask WriteAsync(PgWriter writer, GetChars value, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
     GetChars ResumableRead(PgReader reader)
     {
-        reader.GetCharsReadInfo(encoding, out var charsRead, out var textReader, out var charsOffset, out var buffer);
+        reader.GetCharsReadInfo(reader.ConversionContext.TextEncoding, out var charsRead, out var textReader, out var charsOffset, out var buffer);
 
         // With variable length encodings, moving backwards based on bytes means we have to start over.
         if (charsRead > charsOffset)
@@ -248,9 +256,9 @@ sealed class GetCharsTextConverter(Encoding encoding) : PgStreamingConverter<Get
 }
 
 // Moved out for code size/sharing.
-static class TextConverter
+static class TextConverterHelpers
 {
-    public static Size GetSize(ref SizeContext context, ReadOnlyMemory<char> value, Encoding encoding)
+    public static Size BindValue(in BindContext context, ReadOnlyMemory<char> value, Encoding encoding)
         => encoding.GetByteCount(value.Span);
 
     // Adapted version of GetString(ROSeq) removing the intermediate string allocation to make a contiguous char array.

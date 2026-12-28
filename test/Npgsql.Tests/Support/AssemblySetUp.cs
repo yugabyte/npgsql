@@ -1,4 +1,4 @@
-﻿using YBNpgsql;
+using YBNpgsql;
 using YBNpgsql.Tests;
 using NUnit.Framework;
 using System;
@@ -26,7 +26,6 @@ public class AssemblySetUp
                 var builder = new NpgsqlConnectionStringBuilder(connString)
                 {
                     Pooling = false,
-                    Multiplexing = false,
                     Database = "postgres"
                 };
 

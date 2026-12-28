@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using YBNpgsqlTypes;
 using NUnit.Framework;
@@ -14,13 +15,13 @@ namespace YBNpgsql.Tests.Types;
 /// <summary>
 /// https://www.postgresql.org/docs/current/static/datatype-binary.html
 /// </summary>
-public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class ByteaTests : TestBase
 {
     [Test]
     [TestCase(new byte[] { 1, 2, 3, 4, 5 }, "\\x0102030405", TestName = "Bytea")]
     [TestCase(new byte[] { }, "\\x", TestName = "Bytea_empty")]
     public Task Bytea(byte[] byteArray, string sqlLiteral)
-        => AssertType(byteArray, sqlLiteral, "bytea", NpgsqlDbType.Bytea, DbType.Binary);
+        => AssertType(byteArray, sqlLiteral, "bytea", dbType: DbType.Binary);
 
     [Test]
     public async Task Bytea_long()
@@ -37,24 +38,26 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
     [Test]
     public Task AsMemory()
         => AssertType(
-            new Memory<byte>([1, 2, 3]), "\\x010203", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false,
-            comparer: (left, right) => left.Span.SequenceEqual(right.Span));
+            new Memory<byte>([1, 2, 3]), "\\x010203", "bytea", dbType: DbType.Binary,
+            comparer: (left, right) => left.Span.SequenceEqual(right.Span),
+            valueTypeEqualsFieldType: false);
 
     [Test]
     public Task AsReadOnlyMemory()
         => AssertType(
-            new ReadOnlyMemory<byte>([1, 2, 3]), "\\x010203", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false,
-            comparer: (left, right) => left.Span.SequenceEqual(right.Span));
+            new ReadOnlyMemory<byte>([1, 2, 3]), "\\x010203", "bytea", dbType: DbType.Binary,
+            comparer: (left, right) => left.Span.SequenceEqual(right.Span),
+            valueTypeEqualsFieldType: false);
 
     [Test]
     public Task AsArraySegment()
-        => AssertType(
-            new ArraySegment<byte>([1, 2, 3]), "\\x010203", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+        => AssertType(new ArraySegment<byte>([1, 2, 3]), "\\x010203",
+            "bytea", dbType: DbType.Binary, valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Write_as_MemoryStream()
         => AssertTypeWrite(
-            () => new MemoryStream([1, 2, 3]), "\\x010203", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+            () => new MemoryStream([1, 2, 3]), "\\x010203", "bytea", dbType: DbType.Binary);
 
     [Test]
     public Task Write_as_MemoryStream_truncated()
@@ -66,8 +69,7 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
             return ms;
         };
 
-        return AssertTypeWrite(
-            msFactory, "\\x020304", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+        return AssertTypeWrite(valueFactory: msFactory, "\\x020304", "bytea", dbType: DbType.Binary);
     }
 
     [Test]
@@ -84,8 +86,7 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
             return ms;
         };
 
-        return AssertTypeWrite(
-            msFactory, "\\x020304", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+        return AssertTypeWrite(valueFactory: msFactory, "\\x020304", "bytea", dbType: DbType.Binary);
     }
 
     [Test]
@@ -96,8 +97,7 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
         rnd.NextBytes(bytes);
         var expectedSql = "\\x" + ToHex(bytes);
 
-        await AssertTypeWrite(
-            () => new MemoryStream(bytes), expectedSql, "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+        await AssertTypeWrite(() => new MemoryStream(bytes), expectedSql, "bytea", dbType: DbType.Binary);
     }
 
     [Test]
@@ -109,8 +109,7 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
         {
             await File.WriteAllBytesAsync(filePath, [1, 2, 3]);
 
-            await AssertTypeWrite(
-                () => FileStreamFactory(filePath, fsList), "\\x010203", "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+            await AssertTypeWrite(() => FileStreamFactory(filePath, fsList), "\\x010203", "bytea", dbType: DbType.Binary);
         }
         finally
         {
@@ -145,8 +144,7 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
             await File.WriteAllBytesAsync(filePath, bytes);
             var expectedSql = "\\x" + ToHex(bytes);
 
-            await AssertTypeWrite(
-                () => FileStreamFactory(filePath, fsList), expectedSql, "bytea", NpgsqlDbType.Bytea, DbType.Binary, isDefault: false);
+            await AssertTypeWrite(() => FileStreamFactory(filePath, fsList), expectedSql, "bytea", dbType: DbType.Binary);
         }
         finally
         {
@@ -279,9 +277,22 @@ public class ByteaTests(MultiplexingMode multiplexingMode) : MultiplexingTestBas
         var inVal = new[] { bytes, bytes };
         cmd.Parameters.AddWithValue("p1", NpgsqlDbType.Bytea | NpgsqlDbType.Array, inVal);
         var retVal = (byte[][]?)await cmd.ExecuteScalarAsync();
-        Assert.AreEqual(inVal.Length, retVal!.Length);
-        Assert.AreEqual(inVal[0], retVal[0]);
-        Assert.AreEqual(inVal[1], retVal[1]);
+        Assert.That(retVal!.Length, Is.EqualTo(inVal.Length));
+        Assert.That(retVal[0], Is.EqualTo(inVal[0]));
+        Assert.That(retVal[1], Is.EqualTo(inVal[1]));
+    }
+
+    [Test]
+    public async Task InvalidCastException_unknown_stream_read()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand("SELECT :p1", conn);
+        cmd.Parameters.AddWithValue("p1", NpgsqlDbType.Bytea, new byte[] { 1 });
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            Assert.Throws<InvalidCastException>(() => reader.GetFieldValue<NetworkStream>(0));
+        }
     }
 
     sealed class NonSeekableStream(byte[] data) : MemoryStream(data)

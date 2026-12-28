@@ -15,7 +15,7 @@ using static YBNpgsql.Tests.TestUtil;
 
 namespace YBNpgsql.Tests;
 
-public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class CommandTests : TestBase
 {
     static uint Int4Oid => PostgresMinimalDatabaseInfo.DefaultTypeCatalog.GetOid(DataTypeNames.Int4).Value;
     static uint TextOid => PostgresMinimalDatabaseInfo.DefaultTypeCatalog.GetOid(DataTypeNames.Text).Value;
@@ -41,7 +41,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         {
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
-            if (prepare && !IsMultiplexing)
+            if (prepare)
                 await cmd.PrepareAsync();
             await using var reader = await cmd.ExecuteReaderAsync();
             var numResultSets = queries.Count(q => q);
@@ -57,9 +57,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test]
     public async Task Multiple_statements_with_parameters([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT @p1; SELECT @p2";
@@ -83,9 +80,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test]
     public async Task SingleRow_legacy_batching([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         using var cmd = new NpgsqlCommand("SELECT 1; SELECT 2", conn);
         if (prepare == PrepareOrNot.Prepared)
@@ -169,9 +163,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [IssueLink("https://github.com/npgsql/npgsql/issues/327")]
     public async Task Timeout()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, Timeout
-
         await using var dataSource = CreateDataSource(csb => csb.CommandTimeout = 1);
         await using var conn = await dataSource.OpenConnectionAsync();
         await using var cmd = CreateSleepCommand(conn, 10);
@@ -186,9 +177,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [IssueLink("https://github.com/npgsql/npgsql/issues/607")]
     public async Task Timeout_async_soft()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, Timeout
-
         await using var dataSource = CreateDataSource(csb => csb.CommandTimeout = 1);
         await using var conn = await dataSource.OpenConnectionAsync();
         await using var cmd = CreateSleepCommand(conn, 10);
@@ -203,9 +191,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [IssueLink("https://github.com/npgsql/npgsql/issues/607")]
     public async Task Timeout_async_hard()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, Timeout
-
         var builder = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 1 };
         await using var postmasterMock = PgPostmasterMock.Start(builder.ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
@@ -266,9 +251,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test]
     public async Task Prepare_timeout_hard([Values] SyncOrAsync async)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, Timeout
-
         var builder = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 1 };
         await using var postmasterMock = PgPostmasterMock.Start(builder.ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
@@ -301,9 +283,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test, Description("Basic cancellation scenario")]
     public async Task Cancel()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         await using var cmd = CreateSleepCommand(conn, 5);
 
@@ -321,9 +300,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test]
     public async Task Cancel_async_immediately()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var conn = await OpenConnectionAsync();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT 1";
@@ -331,7 +307,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         var t = cmd.ExecuteScalarAsync(new(canceled: true));
         Assert.That(t.IsCompleted, Is.True); // checks, if a query has completed synchronously
         Assert.That(t.Status, Is.EqualTo(TaskStatus.Canceled));
-        Assert.ThrowsAsync<OperationCanceledException>(async () => await t);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await t);
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Open));
         Assert.That(await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1));
@@ -340,16 +316,13 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test, Description("Cancels an async query with the cancellation token, with successful PG cancellation")]
     public async Task Cancel_async_soft()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var conn = await OpenConnectionAsync();
         await using var cmd = CreateSleepCommand(conn);
         using var cancellationSource = new CancellationTokenSource();
         var t = cmd.ExecuteNonQueryAsync(cancellationSource.Token);
         cancellationSource.Cancel();
 
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await t)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await t))!;
         Assert.That(exception.InnerException,
             Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.QueryCanceled));
         Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
@@ -362,9 +335,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [IssueLink("https://github.com/npgsql/npgsql/issues/5191")]
     public async Task Cancel_async_soft_with_prepended_query()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -392,7 +362,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
              .WriteReadyForQuery()
              .FlushAsync();
 
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await t)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await t))!;
         Assert.That(exception.InnerException,
             Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.QueryCanceled));
         Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
@@ -403,9 +373,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test, Description("Cancels an async query with the cancellation token, with unsuccessful PG cancellation (socket break)")]
     public async Task Cancel_async_hard()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -418,7 +385,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         var t = cmd.ExecuteScalarAsync(cancellationSource.Token);
         cancellationSource.Cancel();
 
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await t)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await t))!;
         Assert.That(exception.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
 
@@ -431,9 +398,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Ignore("https://github.com/npgsql/npgsql/issues/4668")]
     public async Task Bug3466([Values(false, true)] bool isBroken)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             Pooling = false
@@ -461,7 +425,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
 
         if (isBroken)
         {
-            Assert.ThrowsAsync<OperationCanceledException>(async () => await t);
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await t);
             Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
         }
         else
@@ -474,14 +438,14 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
                 .WriteCommandComplete()
                 .WriteReadyForQuery()
                 .FlushAsync();
-            Assert.DoesNotThrowAsync(async () => await t);
+            await Assert.DoesNotThrowAsync(async () => await t);
             Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Open));
             await conn.CloseAsync();
         }
 
         // Release the cancellation at the server side, and make sure it completes without an exception
         cancellationRequest.Complete();
-        Assert.DoesNotThrowAsync(async () => await cancelTask);
+        await Assert.DoesNotThrowAsync(async () => await cancelTask);
     }
 
     [Test, Description("Check that cancel only affects the command on which its was invoked")]
@@ -522,7 +486,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
 
         while (dr.Read())
             i++;
-        Assert.AreEqual(3, i);
+        Assert.That(i, Is.EqualTo(3));
         dr.Close();
 
         i = 0;
@@ -530,7 +494,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         var dr2 = command.ExecuteReader();
         while (dr2.Read())
             i++;
-        Assert.AreEqual(1, i);
+        Assert.That(i, Is.EqualTo(1));
         dr2.Close();
 
         command.CommandText = "close te;";
@@ -546,7 +510,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         command.ExecuteNonQuery();
         command.CommandText = "MOVE FORWARD ALL IN curs";
         var count = command.ExecuteNonQuery();
-        Assert.AreEqual(3, count);
+        Assert.That(count, Is.EqualTo(3));
     }
 
     #endregion
@@ -589,9 +553,6 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     [Test]
     public async Task SingleRow([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand("SELECT 1, 2 UNION SELECT 3, 4", conn);
         if (prepare == PrepareOrNot.Prepared)
@@ -683,18 +644,11 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     {
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
+        TestUtil.MaximumPgVersionExclusive(conn, "19.0", "PostgreSQL 19 requires standard_conforming_strings to be on");
 
-        if (IsMultiplexing)
-        {
-            Assert.That(async () => await conn.ExecuteNonQueryAsync("set standard_conforming_strings=off"),
-                Throws.Exception.TypeOf<NotSupportedException>());
-        }
-        else
-        {
-            await conn.ExecuteNonQueryAsync("set standard_conforming_strings=off");
-            Assert.That(await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1));
-            await conn.ExecuteNonQueryAsync("set standard_conforming_strings=on");
-        }
+        await conn.ExecuteNonQueryAsync("set standard_conforming_strings=off");
+        Assert.That(await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1));
+        await conn.ExecuteNonQueryAsync("set standard_conforming_strings=on");
     }
 
     [Test]
@@ -707,7 +661,7 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
         command.Parameters.AddWithValue(":arr", new int[] {5, 4, 3, 2, 1});
         await using var rdr = await command.ExecuteReaderAsync();
         rdr.Read();
-        Assert.AreEqual(rdr.GetInt32(0), 4);
+        Assert.That(rdr.GetInt32(0), Is.EqualTo(4));
     }
 
     [Test]
@@ -741,14 +695,14 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
     public async Task Statement_mapped_output_parameters(CommandBehavior behavior)
     {
         await using var conn = await OpenConnectionAsync();
-        var command = new NpgsqlCommand("select 3, 4 as param1, 5 as param2, 6;", conn);
+        var command = new NpgsqlCommand("select 3 as unknown, 4 as param1, 5 as param2, 6;", conn);
 
-        var p = new NpgsqlParameter("param2", NpgsqlDbType.Integer);
+        var p = new NpgsqlParameter("param1", NpgsqlDbType.Integer);
         p.Direction = ParameterDirection.Output;
         p.Value = -1;
         command.Parameters.Add(p);
 
-        p = new NpgsqlParameter("param1", NpgsqlDbType.Integer);
+        p = new NpgsqlParameter("param2", NpgsqlDbType.Integer);
         p.Direction = ParameterDirection.Output;
         p.Value = -1;
         command.Parameters.Add(p);
@@ -760,15 +714,55 @@ public class CommandTests(MultiplexingMode multiplexingMode) : MultiplexingTestB
 
         await using var reader = await command.ExecuteReaderAsync(behavior);
 
-        Assert.AreEqual(4, command.Parameters["param1"].Value);
-        Assert.AreEqual(5, command.Parameters["param2"].Value);
+        Assert.That(command.Parameters["p"].Value, Is.EqualTo(3));
+        Assert.That(command.Parameters["param1"].Value, Is.EqualTo(4));
+        Assert.That(command.Parameters["param2"].Value, Is.EqualTo(5));
 
         reader.Read();
 
-        Assert.AreEqual(3, reader.GetInt32(0));
-        Assert.AreEqual(4, reader.GetInt32(1));
-        Assert.AreEqual(5, reader.GetInt32(2));
-        Assert.AreEqual(6, reader.GetInt32(3));
+        Assert.That(reader.GetInt32(0), Is.EqualTo(3));
+        Assert.That(reader.GetInt32(1), Is.EqualTo(4));
+        Assert.That(reader.GetInt32(2), Is.EqualTo(5));
+        Assert.That(reader.GetInt32(3), Is.EqualTo(6));
+    }
+
+
+    [Test]
+    [TestCase(CommandBehavior.Default)]
+    [TestCase(CommandBehavior.SequentialAccess)]
+    public async Task Statement_mapped_generic_output_parameters(CommandBehavior behavior)
+    {
+        await using var conn = await OpenConnectionAsync();
+        var command = new NpgsqlCommand("select '' as unknown, 4 as param1, 5 as param2, 6;", conn);
+
+        var p = new NpgsqlParameter<int>("param1", NpgsqlDbType.Integer);
+        p.Direction = ParameterDirection.Output;
+        p.Value = -1;
+        command.Parameters.Add(p);
+
+        p = new NpgsqlParameter<int>("param2", NpgsqlDbType.Integer);
+        p.Direction = ParameterDirection.Output;
+        p.Value = -1;
+        command.Parameters.Add(p);
+
+        // char[] is one alternative mapping for text.
+        var textP = new NpgsqlParameter<char[]>("p", NpgsqlDbType.Text);
+        textP.Direction = ParameterDirection.Output;
+        textP.Value = "text".ToCharArray();
+        command.Parameters.Add(textP);
+
+        await using var reader = await command.ExecuteReaderAsync(behavior);
+
+        Assert.That(command.Parameters["p"].Value, Is.EquivalentTo(Array.Empty<char>()));
+        Assert.That(command.Parameters["param1"].Value, Is.EqualTo(4));
+        Assert.That(command.Parameters["param2"].Value, Is.EqualTo(5));
+
+        reader.Read();
+
+        Assert.That(reader.GetFieldValue<char[]>(0), Is.EquivalentTo(Array.Empty<char>()));
+        Assert.That(reader.GetInt32(1), Is.EqualTo(4));
+        Assert.That(reader.GetInt32(2), Is.EqualTo(5));
+        Assert.That(reader.GetInt32(3), Is.EqualTo(6));
     }
 
     [Test]
@@ -799,30 +793,27 @@ $$ LANGUAGE plpgsql;";
 
         _ = await command.ExecuteScalarAsync();
 
-        Assert.AreEqual(3, command.Parameters[0].Value);
-        Assert.AreEqual(true, command.Parameters[1].Value);
+        Assert.That(command.Parameters[0].Value, Is.EqualTo(3));
+        Assert.That(command.Parameters[1].Value, Is.EqualTo(true));
     }
 
     [Test]
     public async Task Bug1010788_UpdateRowSource()
     {
-        if (IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "id SERIAL PRIMARY KEY, name TEXT");
 
         var command = new NpgsqlCommand($"SELECT * FROM {table}", conn);
-        Assert.AreEqual(UpdateRowSource.Both, command.UpdatedRowSource);
+        Assert.That(command.UpdatedRowSource, Is.EqualTo(UpdateRowSource.Both));
 
         var cmdBuilder = new NpgsqlCommandBuilder();
         var da = new NpgsqlDataAdapter(command);
         cmdBuilder.DataAdapter = da;
-        Assert.IsNotNull(da.SelectCommand);
-        Assert.IsNotNull(cmdBuilder.DataAdapter);
+        Assert.That(da.SelectCommand, Is.Not.Null);
+        Assert.That(cmdBuilder.DataAdapter, Is.Not.Null);
 
         var updateCommand = cmdBuilder.GetUpdateCommand();
-        Assert.AreEqual(UpdateRowSource.None, updateCommand.UpdatedRowSource);
+        Assert.That(updateCommand.UpdatedRowSource, Is.EqualTo(UpdateRowSource.None));
     }
 
     [Test]
@@ -851,9 +842,6 @@ $$ LANGUAGE plpgsql;";
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/395")]
     public async Task Use_across_connection_change([Values(PrepareOrNot.Prepared, PrepareOrNot.NotPrepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn1 = await OpenConnectionAsync();
         using var conn2 = await OpenConnectionAsync();
         using var cmd = new NpgsqlCommand("SELECT 1", conn1);
@@ -870,9 +858,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task Use_after_reload_types_invalidates_cached_infos()
     {
-        if (IsMultiplexing)
-            return;
-
         using var conn1 = await OpenConnectionAsync();
         using var cmd = new NpgsqlCommand("SELECT 1", conn1);
         cmd.Prepare();
@@ -894,7 +879,7 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task Parameter_overflow_message_length_throws()
     {
-        // Create a separate dataSource because of Multiplexing (otherwise we can break unrelated queries)
+        // Create a separate data source to avoid breaking unrelated queries
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand("SELECT @a, @b, @c, @d, @e, @f, @g, @h", conn);
@@ -909,7 +894,7 @@ $$ LANGUAGE plpgsql;";
         cmd.Parameters.AddWithValue("g", largeParam);
         cmd.Parameters.AddWithValue("h", largeParam);
 
-        Assert.ThrowsAsync<OverflowException>(() => cmd.ExecuteReaderAsync());
+        await Assert.ThrowsAsync<OverflowException>(() => cmd.ExecuteReaderAsync());
     }
 
     [Test]
@@ -942,7 +927,8 @@ $$ LANGUAGE plpgsql;";
             H = largeString
         });
 
-        Assert.ThrowsAsync<OverflowException>(async () => await cmd.ExecuteNonQueryAsync());
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await cmd.ExecuteNonQueryAsync());
+        Assert.That(ex!.InnerException, Is.TypeOf<OverflowException>());
     }
 
     record BigComposite
@@ -960,7 +946,7 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task Array_overflow_message_length_throws()
     {
-        // Create a separate dataSource because of Multiplexing (otherwise we can break unrelated queries)
+        // Create a separate data source to avoid breaking unrelated queries
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
 
@@ -981,7 +967,8 @@ $$ LANGUAGE plpgsql;";
         };
         cmd.Parameters.AddWithValue("a", array);
 
-        Assert.ThrowsAsync<OverflowException>(async () => await cmd.ExecuteNonQueryAsync());
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await cmd.ExecuteNonQueryAsync());
+        Assert.That(ex!.InnerException, Is.TypeOf<OverflowException>());
     }
 
     [Test]
@@ -1019,7 +1006,8 @@ $$ LANGUAGE plpgsql;";
             DataTypeName = rangeType
         });
 
-        Assert.ThrowsAsync<OverflowException>(async () => await cmd.ExecuteNonQueryAsync());
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await cmd.ExecuteNonQueryAsync());
+        Assert.That(ex!.InnerException, Is.TypeOf<OverflowException>());
     }
 
     [Test]
@@ -1062,7 +1050,8 @@ $$ LANGUAGE plpgsql;";
             DataTypeName = rangeType + "_multirange"
         });
 
-        Assert.ThrowsAsync<OverflowException>(async () => await cmd.ExecuteNonQueryAsync());
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await cmd.ExecuteNonQueryAsync());
+        Assert.That(ex!.InnerException, Is.TypeOf<OverflowException>());
     }
 
     [Test, Description("CreateCommand before connection open")]
@@ -1093,9 +1082,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task ExecuteNonQuery_Throws_PostgresException([Values] bool async)
     {
-        if (!async && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
 
         var table1 = await CreateTempTable(conn, "id integer PRIMARY key, t varchar(40)");
@@ -1104,7 +1090,7 @@ $$ LANGUAGE plpgsql;";
         var sql = $"insert into {table2} ({table1}_id) values (1) returning id";
 
         var ex = async
-            ? Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync(sql))
+            ? await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync(sql))
             : Assert.Throws<PostgresException>(() => conn.ExecuteNonQuery(sql));
         Assert.That(ex!.SqlState, Is.EqualTo(PostgresErrorCodes.ForeignKeyViolation));
     }
@@ -1112,9 +1098,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task ExecuteScalar_Throws_PostgresException([Values] bool async)
     {
-        if (!async && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
 
         var table1 = await CreateTempTable(conn, "id integer PRIMARY key, t varchar(40)");
@@ -1123,7 +1106,7 @@ $$ LANGUAGE plpgsql;";
         var sql = $"insert into {table2} ({table1}_id) values (1) returning id";
 
         var ex = async
-            ? Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteScalarAsync(sql))
+            ? await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteScalarAsync(sql))
             : Assert.Throws<PostgresException>(() => conn.ExecuteScalar(sql));
         Assert.That(ex!.SqlState, Is.EqualTo(PostgresErrorCodes.ForeignKeyViolation));
     }
@@ -1131,9 +1114,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task ExecuteReader_Throws_PostgresException([Values] bool async)
     {
-        if (!async && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
 
         var table1 = await CreateTempTable(conn, "id integer PRIMARY key, t varchar(40)");
@@ -1146,12 +1126,12 @@ $$ LANGUAGE plpgsql;";
             ? await cmd.ExecuteReaderAsync()
             : cmd.ExecuteReader();
 
-        Assert.IsTrue(async ? await reader.ReadAsync() : reader.Read());
+        Assert.That(async ? await reader.ReadAsync() : reader.Read());
         var value = reader.GetInt32(0);
         Assert.That(value, Is.EqualTo(1));
-        Assert.IsFalse(async ? await reader.ReadAsync() : reader.Read());
+        Assert.That(async ? await reader.ReadAsync() : reader.Read(), Is.False);
         var ex = async
-            ? Assert.ThrowsAsync<PostgresException>(async () => await reader.NextResultAsync())
+            ? await Assert.ThrowsAsync<PostgresException>(async () => await reader.NextResultAsync())
             : Assert.Throws<PostgresException>(() => reader.NextResult());
         Assert.That(ex!.SqlState, Is.EqualTo(PostgresErrorCodes.ForeignKeyViolation));
     }
@@ -1201,9 +1181,6 @@ $$ LANGUAGE plpgsql;";
     [IssueLink("https://github.com/npgsql/npgsql/issues/2795")]
     public async Task Many_parameters([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "some_column INT");
         using var cmd = new NpgsqlCommand { Connection = conn };
@@ -1231,9 +1208,6 @@ $$ LANGUAGE plpgsql;";
     [IssueLink("https://github.com/npgsql/npgsql/issues/2703")]
     public async Task Too_many_parameters_throws([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         using var cmd = new NpgsqlCommand { Connection = conn };
         var sb = new StringBuilder("SOME RANDOM SQL ");
@@ -1318,9 +1292,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public void Batched_small_then_big_statements_do_not_deadlock_in_sync_io()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, sync I/O
-
         // This makes sure we switch to async writing for batches, starting from the 2nd statement at the latest.
         // Otherwise, a small first first statement followed by a huge big one could cause us to deadlock, as we're stuck
         // synchronously sending the 2nd statement while PG is stuck sending the results of the 1st.
@@ -1359,9 +1330,6 @@ $$ LANGUAGE plpgsql;";
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3509"), Ignore("Flaky")]
     public async Task Bug3509()
     {
-        if (IsMultiplexing)
-            return;
-
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             KeepAlive = 1,
@@ -1384,7 +1352,7 @@ $$ LANGUAGE plpgsql;";
         await serverMock
             .WriteScalarResponseAndFlush(1);
 
-        var ex = Assert.ThrowsAsync<NpgsqlException>(async () => await queryTask)!;
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await queryTask))!;
         Assert.That(ex.InnerException, Is.TypeOf<NpgsqlException>()
             .With.InnerException.TypeOf<PostgresException>());
     }
@@ -1408,9 +1376,6 @@ $$ LANGUAGE plpgsql;";
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4330")]
     public async Task Prepare_with_positional_placeholders_after_named()
     {
-        if (IsMultiplexing)
-            return; // Explicit preparation
-
         await using var conn = await OpenConnectionAsync();
 
         await using var command = new NpgsqlCommand("SELECT @p", conn);
@@ -1421,16 +1386,13 @@ $$ LANGUAGE plpgsql;";
 
         command.CommandText = "SELECT $1";
         command.Parameters.Add(new() { NpgsqlDbType = NpgsqlDbType.Integer });
-        Assert.DoesNotThrowAsync(() => command.PrepareAsync());
+        await Assert.DoesNotThrowAsync(() => command.PrepareAsync());
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4621")]
     [Description("Most of 08* errors are coming whenever there was an error while connecting to a remote server from a cluster, so the connection to the cluster is still OK")]
     public async Task Postgres_connection_errors_not_break_connection()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -1445,7 +1407,7 @@ $$ LANGUAGE plpgsql;";
             .WriteReadyForQuery()
             .FlushAsync();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(async () => await queryTask)!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(async () => await queryTask))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.SqlClientUnableToEstablishSqlConnection));
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Open));
     }
@@ -1454,9 +1416,6 @@ $$ LANGUAGE plpgsql;";
     [Description("Concurrent write and read failure can lead to deadlocks while cleaning up the connector.")]
     public async Task Concurrent_read_write_failure_deadlock()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -1470,7 +1429,7 @@ $$ LANGUAGE plpgsql;";
         var server = await postmasterMock.WaitForServerConnection();
         server.Close();
 
-        Assert.ThrowsAsync<NpgsqlException>(async () => await queryTask);
+        await Assert.ThrowsAsync<NpgsqlException>(async () => await queryTask);
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4906")]
@@ -1478,9 +1437,6 @@ $$ LANGUAGE plpgsql;";
     [Explicit("Flaky due to #5033")]
     public async Task Not_cancel_prepended_query([Values] bool failPrependedQuery)
     {
-        if (IsMultiplexing)
-            return;
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         var csb = new NpgsqlConnectionStringBuilder(postmasterMock.ConnectionString)
         {
@@ -1503,8 +1459,8 @@ $$ LANGUAGE plpgsql;";
         var cancellationRequestTask = postmasterMock.WaitForCancellationRequest().AsTask();
         // Give 1 second to make sure we didn't send cancellation request
         await Task.Delay(1000);
-        Assert.IsFalse(cancelTask.IsCompleted);
-        Assert.IsFalse(cancellationRequestTask.IsCompleted);
+        Assert.That(cancelTask.IsCompleted, Is.False);
+        Assert.That(cancellationRequestTask.IsCompleted, Is.False);
 
         if (failPrependedQuery)
         {
@@ -1516,7 +1472,7 @@ $$ LANGUAGE plpgsql;";
             await cancelTask;
             await cancellationRequestTask;
 
-            Assert.ThrowsAsync<PostgresException>(async () => await queryTask);
+            await Assert.ThrowsAsync<PostgresException>(async () => await queryTask);
             Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
             return;
         }
@@ -1534,7 +1490,7 @@ $$ LANGUAGE plpgsql;";
             .WriteReadyForQuery()
             .FlushAsync();
 
-        Assert.ThrowsAsync<OperationCanceledException>(async () => await queryTask);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () => await queryTask);
 
         queryTask = conn.ExecuteNonQueryAsync("SELECT 1");
         await server.ExpectExtendedQuery();
@@ -1551,9 +1507,6 @@ $$ LANGUAGE plpgsql;";
     [Test]
     public async Task Cancel_while_reading_from_long_running_query()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
 
         await using var cmd = conn.CreateCommand();
@@ -1568,7 +1521,7 @@ FROM
         using (var cts = new CancellationTokenSource())
         await using (var reader = await cmd.ExecuteReaderAsync(cts.Token))
         {
-            Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await Assert.ThrowsAsync<OperationCanceledException>(async () =>
             {
                 var i = 0;
                 while (await reader.ReadAsync(cts.Token))
@@ -1588,9 +1541,6 @@ FROM
     [Description("Make sure we do not lose unread messages after resetting oversize buffer")]
     public async Task Oversize_buffer_lost_messages()
     {
-        if (IsMultiplexing)
-            return;
-
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             NoResetOnClose = true
@@ -1609,7 +1559,7 @@ FROM
         // Just to make sure we have enough space
         await server.FlushAsync();
         await server
-            .WriteDataRow(Encoding.ASCII.GetBytes("abc"))
+            .WriteDataRow("abc"u8.ToArray())
             .WriteCommandComplete()
             .WriteReadyForQuery()
             .WriteParameterStatus("SomeKey", "SomeValue")
@@ -1622,7 +1572,7 @@ FROM
         await connection.CloseAsync();
         await connection.OpenAsync();
 
-        Assert.AreSame(connector, connection.Connector);
+        Assert.That(connection.Connector, Is.SameAs(connector));
         // We'll get new value after the next query reads ParameterStatus from the buffer
         Assert.That(connection.PostgresParameters, Does.Not.ContainKey("SomeKey").WithValue("SomeValue"));
 
@@ -1630,7 +1580,7 @@ FROM
             .WriteParseComplete()
             .WriteBindComplete()
             .WriteRowDescription(new FieldDescription(TextOid))
-            .WriteDataRow(Encoding.ASCII.GetBytes("abc"))
+            .WriteDataRow("abc"u8.ToArray())
             .WriteCommandComplete()
             .WriteReadyForQuery()
             .FlushAsync();
@@ -1638,5 +1588,34 @@ FROM
         await cmd.ExecuteNonQueryAsync();
 
         Assert.That(connection.PostgresParameters, Contains.Key("SomeKey").WithValue("SomeValue"));
+    }
+
+    [Test]
+    public async Task Completed_transaction_throws([Values] bool commit)
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+        await using var cmd = conn.CreateCommand();
+
+        if (commit)
+            await tx.CommitAsync();
+        else
+            await tx.RollbackAsync();
+
+        Assert.Throws<InvalidOperationException>(() => cmd.Transaction = tx);
+    }
+
+    [Test, Description("Writing to properties of a disposed command raises ObjectDisposedException.")]
+    public async Task Disposed_command_throws_on_assignment()
+    {
+        await using var conn = await OpenConnectionAsync();
+        var command = new NpgsqlCommand("SELECT 1");
+        command.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => command.Connection = conn);
+        Assert.Throws<ObjectDisposedException>(() => command.CommandText = "SELECT 2");
+
+        Assert.That(command.Connection, Is.Null);
+        Assert.That(command.CommandText, Is.EqualTo("SELECT 1"));
     }
 }

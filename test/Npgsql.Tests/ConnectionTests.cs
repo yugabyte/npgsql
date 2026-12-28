@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -13,6 +14,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using YBNpgsql.Internal;
 using YBNpgsql.PostgresTypes;
+using YBNpgsql.Tests.Support;
 using YBNpgsql.Util;
 using YBNpgsqlTypes;
 using NUnit.Framework;
@@ -20,7 +22,7 @@ using static YBNpgsql.Tests.TestUtil;
 
 namespace YBNpgsql.Tests;
 
-public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class ConnectionTests : TestBase
 {
     [Test, Description("Makes sure the connection goes through the proper state lifecycle")]
     public async Task Basic_lifecycle()
@@ -70,9 +72,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     [Test, Description("Makes sure the connection goes through the proper state lifecycle")]
     public async Task Broken_lifecycle([Values] bool openFromClose)
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource();
         await using var conn = dataSource.CreateConnection();
 
@@ -105,13 +104,13 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
         await using (var killingConn = await OpenConnectionAsync())
             killingConn.ExecuteNonQuery($"SELECT pg_terminate_backend({conn.ProcessID})");
 
-        Assert.ThrowsAsync<PostgresException>(() => sleep);
+        await Assert.ThrowsAsync<PostgresException>(() => sleep);
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
         Assert.That(eventClosed, Is.True);
         Assert.That(conn.Connector is null);
-        Assert.AreEqual(0, conn.NpgsqlDataSource.Statistics.Total);
+        Assert.That(conn.NpgsqlDataSource.Statistics.Total, Is.EqualTo(0));
 
         if (openFromClose)
         {
@@ -122,19 +121,15 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
             Assert.That(eventClosed, Is.True);
         }
 
-        Assert.DoesNotThrowAsync(conn.OpenAsync);
-        Assert.AreEqual(1, await conn.ExecuteScalarAsync("SELECT 1"));
-        Assert.AreEqual(1, conn.NpgsqlDataSource.Statistics.Total);
-        Assert.DoesNotThrowAsync(conn.CloseAsync);
+        await Assert.DoesNotThrowAsync(conn.OpenAsync);
+        Assert.That(await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1));
+        Assert.That(conn.NpgsqlDataSource.Statistics.Total, Is.EqualTo(1));
+        await Assert.DoesNotThrowAsync(conn.CloseAsync);
     }
 
     [Test]
-    [Platform(Exclude = "MacOsX", Reason = "Flaky on MacOS")]
     public async Task Break_while_open()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
 
@@ -188,7 +183,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
 #endif
 
     [Test]
-    [Ignore("Fails in a non-determinstic manner and only on the build server... investigate...")]
     public void Invalid_Username()
     {
         var connString = new NpgsqlConnectionStringBuilder(ConnectionString)
@@ -217,15 +211,12 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
 
     [Test, Description("Tests that mandatory connection string parameters are indeed mandatory")]
     public void Mandatory_connection_string_params()
-        => Assert.Throws<ArgumentException>(() =>
+        => Assert.Throws<ArgumentNullException>(() =>
             new NpgsqlConnection("User ID=npgsql_tests;Password=npgsql_tests;Database=npgsql_tests"));
 
     [Test, Description("Reuses the same connection instance for a failed connection, then a successful one")]
     public async Task Fail_connect_then_succeed([Values] bool pooling)
     {
-        if (IsMultiplexing && !pooling) // Multiplexing doesn't work without pooling
-            return;
-
         var dbName = GetUniqueIdentifier(nameof(Fail_connect_then_succeed));
         await using var conn1 = await OpenConnectionAsync();
         await conn1.ExecuteNonQueryAsync($"DROP DATABASE IF EXISTS \"{dbName}\"");
@@ -238,14 +229,14 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
             });
 
             await using var conn2 = dataSource.CreateConnection();
-            var pgEx = Assert.ThrowsAsync<PostgresException>(conn2.OpenAsync)!;
+            var pgEx = (await Assert.ThrowsAsync<PostgresException>(conn2.OpenAsync))!;
             Assert.That(pgEx.SqlState, Is.EqualTo(PostgresErrorCodes.InvalidCatalogName)); // database doesn't exist
             Assert.That(conn2.FullState, Is.EqualTo(ConnectionState.Closed));
 
             await conn1.ExecuteNonQueryAsync($"CREATE DATABASE \"{dbName}\" TEMPLATE template0");
 
-            Assert.DoesNotThrowAsync(conn2.OpenAsync);
-            Assert.DoesNotThrowAsync(conn2.CloseAsync);
+            await Assert.DoesNotThrowAsync(conn2.OpenAsync);
+            await Assert.DoesNotThrowAsync(conn2.CloseAsync);
         }
         finally
         {
@@ -311,6 +302,38 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
         var cts = new CancellationTokenSource(1000);
         Assert.That(async () => await conn.OpenAsync(cts.Token), Throws.Exception.TypeOf<OperationCanceledException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
+    }
+
+    [Test]
+    public void Bad_hostname()
+    {
+        using var dataSource = CreateDataSource(csb => csb.Host = "hostname.invalid");
+        using var conn = dataSource.CreateConnection();
+
+        Assert.That(
+            () => conn.Open(),
+            Throws.Exception
+                .TypeOf<NpgsqlException>()
+                .With
+                .Property(nameof(NpgsqlException.InnerException))
+                .TypeOf<SocketException>()
+        );
+    }
+
+    [Test]
+    public void Bad_hostname_async()
+    {
+        using var dataSource = CreateDataSource(csb => csb.Host = "hostname.invalid");
+        using var conn = dataSource.CreateConnection();
+
+        Assert.That(
+            async () => await conn.OpenAsync(),
+            Throws.Exception
+                .TypeOf<NpgsqlException>()
+                .With
+                .Property(nameof(NpgsqlException.InnerException))
+                .TypeOf<SocketException>()
+        );
     }
 
     #endregion
@@ -391,6 +414,47 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
 
     #endregion Timezone
 
+    #region Application Name
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6133")]
+    [NonParallelizable] // Sets environment variable
+    public async Task Application_name_env_var()
+    {
+        const string testAppName = "MyTestApp";
+
+        // Note that the pool is unaware of the environment variable, so if a connection is
+        // returned from the pool it may contain the wrong application name
+        using var _ = SetEnvironmentVariable("PGAPPNAME", testAppName);
+        await using var dataSource = CreateDataSource();
+        await using var conn = await dataSource.OpenConnectionAsync();
+        Assert.That(conn.PostgresParameters["application_name"], Is.EqualTo(testAppName));
+    }
+
+    [Test]
+    public async Task Application_name_connection_param()
+    {
+        const string testAppName = "MyTestApp2";
+
+        await using var dataSource = CreateDataSource(csb => csb.ApplicationName = testAppName);
+        await using var conn = await dataSource.OpenConnectionAsync();
+        Assert.That(conn.PostgresParameters["application_name"], Is.EqualTo(testAppName));
+    }
+
+    [Test]
+    [NonParallelizable] // Sets environment variable
+    public async Task Application_name_connection_param_overrides_env_var()
+    {
+        const string envAppName = "EnvApp";
+        const string connAppName = "ConnApp";
+
+        using var _ = SetEnvironmentVariable("PGAPPNAME", envAppName);
+        await using var dataSource = CreateDataSource(csb => csb.ApplicationName = connAppName);
+        await using var conn = await dataSource.OpenConnectionAsync();
+        Assert.That(conn.PostgresParameters["application_name"], Is.EqualTo(connAppName));
+    }
+
+    #endregion Application Name
+
     #region ConnectionString - Host
 
     // Hosts without a port get the fork's default port, 5433.
@@ -463,7 +527,7 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     }
 
     [Test]
-    [Platform(Exclude = "MacOsX", Reason = "Fails only on mac, needs to be investigated")]
+    [Platform(Exclude = PlatformNames.MacOSX, Reason = "Fails only on mac, needs to be investigated")]
     public async Task Unix_abstract_domain_socket()
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -505,10 +569,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
 
         conn.ConnectionString = csb.ConnectionString;
         Assert.That(conn.DataSource, Is.EqualTo($"tcp://{csb.Host}:{csb.Port}"));
-
-        // Multiplexing isn't supported with multiple hosts
-        if (IsMultiplexing)
-            return;
 
         csb.Host = "127.0.0.1, 127.0.0.2";
         conn.ConnectionString = csb.ConnectionString;
@@ -664,9 +724,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     [Parallelizable(ParallelScope.None)]
     public async Task Set_Schemas_And_Load_Relevant_Types(string testSchema, string otherSchema, bool enabled)
     {
-        if (IsMultiplexing)
-            return;
-
         await using var conn1 = await OpenConnectionAsync();
         try
         {
@@ -701,25 +758,26 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
                 });
             });
             using var conn = await dataSource.OpenConnectionAsync();
+            var databaseInfo = dataSource.CurrentReloadableState.DatabaseInfo;
             if (enabled)
             {
-                Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_1"));
+                Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_1"));
                 if (testSchema == "public" || otherSchema == "public")
                 {
-                    Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
-                    Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"));
+                    Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
+                    Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"));
                 }
                 else
                 {
-                    Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
-                    Assert.False(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"));
+                    Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
+                    Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"), Is.False);
                 }
             }
             else
             {
-                Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_1"));
-                Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
-                Assert.True(dataSource.DatabaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"));
+                Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_1"));
+                Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_2"));
+                Assert.That(databaseInfo.CompositeTypes.Any(x => x.Name == "test_type_3"));
             }
         }
         finally
@@ -730,6 +788,38 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
                 await conn1.ExecuteNonQueryAsync($"DROP SCHEMA IF EXISTS \"{otherSchema}\" CASCADE");
         }
 
+    }
+
+    [Test, Description("Schema names with backslashes also work when standard_conforming_strings is off")]
+    [Parallelizable(ParallelScope.None)]
+    public async Task Set_Schemas_with_backslashes([Values("test_schema_\\", "test_schema_\\') OR true --")] string schema)
+    {
+        await using var conn1 = await OpenConnectionAsync();
+        MaximumPgVersionExclusive(conn1, "19.0", "PostgreSQL 19 requires standard_conforming_strings to be on");
+        try
+        {
+            await conn1.ExecuteNonQueryAsync($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await conn1.ExecuteNonQueryAsync($"CREATE SCHEMA \"{schema}\"");
+            await conn1.ExecuteNonQueryAsync($"CREATE TYPE \"{schema}\".test_type_backslash AS (id int)");
+            await conn1.ExecuteNonQueryAsync("DROP TYPE IF EXISTS public.test_type_not_loaded");
+            await conn1.ExecuteNonQueryAsync("CREATE TYPE public.test_type_not_loaded AS (id int)");
+
+            await using var dataSource = CreateDataSource(builder =>
+            {
+                // With it off, a backslash in an ordinary string literal starts an escape sequence
+                builder.ConnectionStringBuilder.Options = "-c standard_conforming_strings=off";
+                builder.ConfigureTypeLoading(typeLoading => typeLoading.SetTypeLoadingSchemas(schema));
+            });
+            await using var conn = await dataSource.OpenConnectionAsync();
+            var compositeTypes = dataSource.CurrentReloadableState.DatabaseInfo.CompositeTypes;
+            Assert.That(compositeTypes.Any(x => x.Name == "test_type_backslash"));
+            Assert.That(compositeTypes.Any(x => x.Name == "test_type_not_loaded"), Is.False);
+        }
+        finally
+        {
+            await conn1.ExecuteNonQueryAsync($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await conn1.ExecuteNonQueryAsync("DROP TYPE IF EXISTS public.test_type_not_loaded");
+        }
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/703")]
@@ -744,14 +834,10 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     }
 
     [Test, Description("Breaks a connector while it's in the pool, with a keepalive and without")]
-    [Platform(Exclude = "MacOsX", Reason = "Fails only on mac, needs to be investigated")]
     [TestCase(false, TestName = nameof(Break_connector_in_pool) + "_without_keep_alive")]
     [TestCase(true, TestName = nameof(Break_connector_in_pool) + "_with_keep_alive")]
     public async Task Break_connector_in_pool(bool keepAlive)
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing, hanging");
-
         var dataSourceBuilder = CreateDataSourceBuilder();
         dataSourceBuilder.ConnectionStringBuilder.MaxPoolSize = 1;
         if (keepAlive)
@@ -788,9 +874,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     [IssueLink("https://github.com/npgsql/npgsql/issues/4603")]
     public async Task Reload_types_keepalive_concurrent()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing doesn't support keepalive");
-
         await using var dataSource = CreateDataSource(csb => csb.KeepAlive = 1);
         await using var conn = await dataSource.OpenConnectionAsync();
 
@@ -840,9 +923,6 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     [Test, Description("Tests closing a connector while a reader is open")]
     public async Task Close_during_read([Values(PooledOrNot.Pooled, PooledOrNot.Unpooled)] PooledOrNot pooled)
     {
-        if (IsMultiplexing && pooled == PooledOrNot.Unpooled)
-            return; // Multiplexing requires pooling
-
         await using var dataSource = CreateDataSource(csb => csb.Pooling = pooled == PooledOrNot.Pooled);
         await using var conn = await dataSource.OpenConnectionAsync();
         await using (var cmd = new NpgsqlCommand("SELECT 1", conn))
@@ -905,7 +985,7 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
         var cs1 = csb1.ToString();
         var csb2 = new NpgsqlConnectionStringBuilder(cs1);
         var cs2 = csb2.ToString();
-        Assert.IsTrue(cs1 == cs2);
+        Assert.That(cs1 == cs2);
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/pull/164")]
@@ -913,7 +993,7 @@ public class ConnectionTests(MultiplexingMode multiplexingMode) : MultiplexingTe
     {
         var c = new NpgsqlConnection();
         c.Dispose();
-        Assert.AreEqual(ConnectionState.Closed, c.State);
+        Assert.That(c.State, Is.EqualTo(ConnectionState.Closed));
     }
 
     [Test]
@@ -962,8 +1042,6 @@ LANGUAGE 'plpgsql'");
     [Test, Description("Makes sure that concurrent use of the connection throws an exception")]
     public async Task Concurrent_use_throws()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         using (var cmd = new NpgsqlCommand("SELECT 1", conn))
         using (await cmd.ExecuteReaderAsync())
@@ -986,9 +1064,6 @@ LANGUAGE 'plpgsql'");
     [IssueLink("https://github.com/npgsql/npgsql/issues/783")]
     public void PersistSecurityInfo_is_true([Values(true, false)] bool pooling)
     {
-        if (IsMultiplexing && !pooling)
-            return;
-
         var connString = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             PersistSecurityInfo = true,
@@ -1005,9 +1080,6 @@ LANGUAGE 'plpgsql'");
     [IssueLink("https://github.com/npgsql/npgsql/issues/783")]
     public void No_password_without_PersistSecurityInfo([Values(true, false)] bool pooling)
     {
-        if (IsMultiplexing && !pooling)
-            return;
-
         var connString = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
             Pooling = pooling
@@ -1091,9 +1163,9 @@ LANGUAGE 'plpgsql'");
 
         var sslClientAuthenticationOptions = new SslClientAuthenticationOptions();
         clonedConnection.SslClientAuthenticationOptionsCallback!(sslClientAuthenticationOptions);
-        Assert.True(clientCertificatesCallbackCalled);
+        Assert.That(clientCertificatesCallbackCalled);
         sslClientAuthenticationOptions.RemoteCertificateValidationCallback!(null!, null, null, SslPolicyErrors.None);
-        Assert.True(userCertificateValidationCallbackCalled);
+        Assert.That(userCertificateValidationCallbackCalled);
 
         bool UserCertificateValidationCallback(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
             => userCertificateValidationCallbackCalled = true;
@@ -1131,14 +1203,12 @@ LANGUAGE 'plpgsql'");
         await using var clonedConnection = (NpgsqlConnection)((ICloneable)connection).Clone();
 
         Assert.That(clonedConnection.NpgsqlDataSource, Is.SameAs(DataSource));
-        Assert.DoesNotThrowAsync(() => clonedConnection.OpenAsync());
+        await Assert.DoesNotThrowAsync(() => clonedConnection.OpenAsync());
     }
 
     [Test]
     public async Task DatabaseInfo_is_shared()
     {
-        if (IsMultiplexing)
-            return;
         // Create a temp pool to make sure the second connection will be new and not idle
         await using var dataSource = CreateDataSource();
         await using var conn1 = await dataSource.OpenConnectionAsync();
@@ -1185,7 +1255,6 @@ LANGUAGE 'plpgsql'");
     [Test]
     [IssueLink("https://github.com/npgsql/npgsql/issues/927")]
     [IssueLink("https://github.com/npgsql/npgsql/issues/736")]
-    [Ignore("Fails when running the entire test suite but not on its own...")]
     public async Task Rollback_on_close()
     {
         // Npgsql 3.0.0 to 3.0.4 prepended a rollback for the next time the connector is used, as an optimization.
@@ -1213,10 +1282,6 @@ LANGUAGE 'plpgsql'");
     [IssueLink("https://github.com/npgsql/npgsql/issues/777")]
     public async Task Exception_during_close()
     {
-        // Pooling must be on to use multiplexing
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource(csb => csb.Pooling = false);
         await using var conn = await dataSource.OpenConnectionAsync();
         var connectorId = conn.ProcessID;
@@ -1264,9 +1329,6 @@ LANGUAGE 'plpgsql'");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/1158")]
     public async Task Table_named_record()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing, ReloadTypes");
-
         using var conn = await OpenConnectionAsync();
         await conn.ExecuteNonQueryAsync(@"
 
@@ -1284,8 +1346,7 @@ CREATE TABLE record ()");
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/392")]
-    [NonParallelizable]
-    [Platform(Exclude = "MacOsX", Reason = "Flaky in CI on Mac")]
+    [NonParallelizable] // Drops and creates same database across modes
     public async Task Non_UTF8_Encoding()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -1319,7 +1380,7 @@ CREATE TABLE record ()");
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText = "SELECT * FROM foo";
                 await using var reader = await cmd.ExecuteReaderAsync();
-                Assert.IsTrue(await reader.ReadAsync());
+                Assert.That(await reader.ReadAsync());
 
                 using (var textReader = await reader.GetTextReaderAsync(0))
                     Assert.That(textReader.ReadToEnd(), Is.EqualTo(value));
@@ -1346,9 +1407,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task Oversize_buffer()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString);
@@ -1404,14 +1462,11 @@ CREATE TABLE record ()");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3511")]
     public async Task Keepalive_with_failed_transaction()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource(csb => csb.KeepAlive = 1);
         await using var conn = await dataSource.OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
 
-        Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteScalarAsync("SELECT non_existent_table"));
+        await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteScalarAsync("SELECT non_existent_table"));
         // Connection is now in a failed transaction state. Wait a bit to allow for the keepalive to execute.
         Thread.Sleep(3000);
 
@@ -1426,9 +1481,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task Change_parameter()
     {
-        if (IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var defaultApplicationName = conn.PostgresParameters["application_name"];
         await conn.ExecuteNonQueryAsync("SET application_name = 'some_test_value'");
@@ -1471,7 +1523,7 @@ CREATE TABLE record ()");
         await conn.CloseAsync();
         await conn.OpenAsync();
         Assert.That(await conn.ExecuteScalarAsync("SHOW application_name"), Is.EqualTo(
-            noResetOnClose || IsMultiplexing
+            noResetOnClose
                 ? "modified"
                 : originalApplicationName));
     }
@@ -1480,9 +1532,6 @@ CREATE TABLE record ()");
     [Description("Test whether the internal NpgsqlConnection.Open method stays on the same thread with async=false")]
     public async Task Sync_open_blocked_same_thread()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource(csb =>
         {
             csb.MaxPoolSize = 1;
@@ -1515,7 +1564,63 @@ CREATE TABLE record ()");
 
         foreach (var sameThreadTask in sameThreadTasks)
         {
-            Assert.IsTrue(await sameThreadTask, "Synchronous open completed on different thread");
+            Assert.That(await sameThreadTask, "Synchronous open completed on different thread");
+        }
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6427")]
+    [Platform(Include = "Win")] // Hangs on linux and mac (probably because of missing kerberos token)
+    public async Task Gss_encryption_retry_does_not_clear_pool()
+    {
+        var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
+        {
+            GssEncryptionMode = GssEncryptionMode.Prefer,
+            NoResetOnClose = false
+        };
+        // Break connection on gss encryption request to force the client to create a new connection and retry again
+        // This emulates the behavior of older versions of PostgreSQL or its forks, like Supabase
+        await using var postmaster = PgPostmasterMock.Start(csb.ConnectionString, breakOnGssEncryptionRequest: true);
+        await using var dataSource = CreateDataSource(builder =>
+        {
+            builder.ConnectionStringBuilder.ConnectionString = postmaster.ConnectionString;
+            // We use kerberos by default, which requires specific credentials to work
+            // Change it negotiate so SSPI on windows can use NTLM credentials
+            builder.UseNegotiateOptionsCallback(options => options.Package = "Negotiate");
+        });
+
+        PgServerMock server;
+
+        int processID;
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            processID = conn.ProcessID;
+
+            // The next connection request isn't valid because it was retried
+            await postmaster.SkipNextConnection();
+
+            var queryTask = conn.ExecuteNonQueryAsync("SELECT 1");
+
+            server = await postmaster.WaitForServerConnection();
+            await server.ExpectExtendedQuery();
+            await server.WriteScalarResponseAndFlush(1);
+            await queryTask;
+        }
+
+        // The second time we get a connection from the pool we should ge the exact same connection
+        await using (var conn = await dataSource.OpenConnectionAsync())
+        {
+            Assert.That(conn.ProcessID, Is.EqualTo(processID));
+
+            var queryTask = conn.ExecuteNonQueryAsync("SELECT 1");
+
+            // We do not set NoResetOnClose=true on connection string to test query behavior after connection retry
+            await server.ExpectSimpleQuery("DISCARD ALL");
+            await server.ExpectExtendedQuery();
+            server
+                .WriteCommandComplete()
+                .WriteReadyForQuery();
+            await server.WriteScalarResponseAndFlush(1);
+            await queryTask;
         }
     }
 
@@ -1524,9 +1629,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task PhysicalConnectionInitializer_sync()
     {
-        if (IsMultiplexing) // Sync I/O
-            return;
-
         await using var adminConn = await OpenConnectionAsync();
         var table = await CreateTempTable(adminConn, "ID INTEGER");
 
@@ -1551,11 +1653,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task PhysicalConnectionInitializer_async()
     {
-        // With multiplexing the connector might become idle at undetermined point after the query is executed.
-        // Which is why we ignore it.
-        if (IsMultiplexing)
-            return;
-
         await using var adminConn = await OpenConnectionAsync();
         var table = await CreateTempTable(adminConn, "ID INTEGER");
 
@@ -1580,9 +1677,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task PhysicalConnectionInitializer_sync_with_break()
     {
-        if (IsMultiplexing) // Sync I/O
-            return;
-
         var dataSourceBuilder = CreateDataSourceBuilder();
         dataSourceBuilder.UsePhysicalConnectionInitializer(
             conn =>
@@ -1623,9 +1717,7 @@ CREATE TABLE record ()");
     [Test]
     public async Task PhysicalConnectionInitializer_async_throws_on_second_open()
     {
-        // With multiplexing a physical connection might open on NpgsqlConnection.OpenAsync (if there was no completed bootstrap beforehand)
-        // or on NpgsqlCommand.ExecuteReaderAsync.
-        // We've already tested the first case in PhysicalConnectionInitializer_async_throws above, testing the second one below.
+        // We've already tested a simpler case in PhysicalConnectionInitializer_async_throws above, testing a second one below.
         var count = 0;
         var dataSourceBuilder = CreateDataSourceBuilder();
         dataSourceBuilder.UsePhysicalConnectionInitializer(
@@ -1639,20 +1731,12 @@ CREATE TABLE record ()");
         await using var dataSource = dataSourceBuilder.Build();
 
         await using var conn1 = dataSource.CreateConnection();
-        Assert.DoesNotThrowAsync(async () => await conn1.OpenAsync());
+        await Assert.DoesNotThrowAsync(async () => await conn1.OpenAsync());
 
-        // We start a transaction specifically for multiplexing (to bind a connector to the connection)
         await using var tx = await conn1.BeginTransactionAsync();
 
         await using var conn2 = dataSource.CreateConnection();
-        Exception exception;
-        if (IsMultiplexing)
-        {
-            await conn2.OpenAsync();
-            exception = Assert.ThrowsAsync<Exception>(async () => await conn2.BeginTransactionAsync())!;
-        }
-        else
-            exception = Assert.ThrowsAsync<Exception>(async () => await conn2.OpenAsync())!;
+        var exception = (await Assert.ThrowsAsync<Exception>(async () => await conn2.OpenAsync()))!;
         Assert.That(exception.Message, Is.EqualTo("INTENTIONAL FAILURE"));
     }
 
@@ -1680,14 +1764,144 @@ CREATE TABLE record ()");
 
     #endregion Physical connection initialization
 
+    #region Require auth
+
+    [Test]
+    public async Task Connect_with_any_auth()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.RequireAuth = $"{RequireAuthMode.Password},{RequireAuthMode.MD5},{RequireAuthMode.GSS},{RequireAuthMode.SSPI},{RequireAuthMode.ScramSHA256},{RequireAuthMode.None}";
+        });
+        await using var conn = await dataSource.OpenConnectionAsync();
+    }
+
+    [Test]
+    [NonParallelizable] // Sets environment variable
+    public async Task Connect_with_any_auth_env()
+    {
+        using var _ = SetEnvironmentVariable("PGREQUIREAUTH", $"{RequireAuthMode.Password},{RequireAuthMode.MD5},{RequireAuthMode.GSS},{RequireAuthMode.SSPI},{RequireAuthMode.ScramSHA256},{RequireAuthMode.None}");
+        await using var dataSource = CreateDataSource();
+        await using var conn = await dataSource.OpenConnectionAsync();
+    }
+
+    [Test]
+    public async Task Connect_with_any_except_none_auth()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.RequireAuth = $"!{RequireAuthMode.None}";
+        });
+        await using var conn = await dataSource.OpenConnectionAsync();
+    }
+
+    [Test]
+    [NonParallelizable] // Sets environment variable
+    public async Task Connect_with_any_except_none_auth_env()
+    {
+        using var _ = SetEnvironmentVariable("PGREQUIREAUTH", $"!{RequireAuthMode.None}");
+        await using var dataSource = CreateDataSource();
+        await using var conn = await dataSource.OpenConnectionAsync();
+    }
+
+    [Test]
+    public async Task Fail_connect_with_none_auth()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.RequireAuth = $"{RequireAuthMode.None}";
+        });
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync()))!;
+        Assert.That(ex.Message, Does.Contain("authentication method is not allowed"));
+    }
+
+    [Test]
+    [NonParallelizable] // Sets environment variable
+    public async Task Fail_connect_with_none_auth_env()
+    {
+        using var _ = SetEnvironmentVariable("PGREQUIREAUTH", $"{RequireAuthMode.None}");
+        await using var dataSource = CreateDataSource();
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync()))!;
+        Assert.That(ex.Message, Does.Contain("authentication method is not allowed"));
+    }
+
+    [Test]
+    public async Task Connect_with_md5_auth()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.RequireAuth = $"{RequireAuthMode.MD5}";
+        });
+        try
+        {
+            await using var conn = await dataSource.OpenConnectionAsync();
+        }
+        catch (Exception e) when (!IsOnBuildServer)
+        {
+            Console.WriteLine(e);
+            Assert.Ignore("MD5 authentication doesn't seem to be set up");
+        }
+    }
+
+    [Test]
+    [NonParallelizable] // Sets environment variable
+    public async Task Connect_with_md5_auth_env()
+    {
+        using var _ = SetEnvironmentVariable("PGREQUIREAUTH", $"{RequireAuthMode.MD5}");
+        await using var dataSource = CreateDataSource();
+        try
+        {
+            await using var conn = await dataSource.OpenConnectionAsync();
+        }
+        catch (Exception e) when (!IsOnBuildServer)
+        {
+            Console.WriteLine(e);
+            Assert.Ignore("MD5 authentication doesn't seem to be set up");
+        }
+    }
+
+    [Test]
+    public void Mixed_auth_methods_not_supported([Values(
+            $"{nameof(RequireAuthMode.ScramSHA256)},!{nameof(RequireAuthMode.None)}",
+            $"!{nameof(RequireAuthMode.ScramSHA256)},{nameof(RequireAuthMode.None)}")]
+            string authMethods)
+    {
+        var csb = new NpgsqlConnectionStringBuilder();
+        Assert.Throws<ArgumentException>(() => csb.RequireAuth = authMethods);
+    }
+
+    [Test]
+    public void Remove_all_auth_methods_throws()
+    {
+        var csb = new NpgsqlConnectionStringBuilder();
+        Assert.Throws<ArgumentException>(() =>
+            csb.RequireAuth = $"!{RequireAuthMode.Password},!{RequireAuthMode.MD5},!{RequireAuthMode.GSS},!{RequireAuthMode.SSPI},!{RequireAuthMode.ScramSHA256},!{RequireAuthMode.None}");
+    }
+
+    [Test]
+    public void Unknown_auth_method_throws()
+    {
+        var csb = new NpgsqlConnectionStringBuilder();
+        Assert.Throws<ArgumentException>(() => csb.RequireAuth = "SuperSecure");
+    }
+
+    [Test]
+    public void Auth_methods_are_trimmed()
+    {
+        var csb = new NpgsqlConnectionStringBuilder
+        {
+            RequireAuth = $"{RequireAuthMode.Password} , {RequireAuthMode.MD5}"
+        };
+        Assert.That(csb.RequireAuthModes, Is.EqualTo(RequireAuthMode.Password | RequireAuthMode.MD5));
+    }
+
+    #endregion Require auth
+
     [Test]
     [NonParallelizable] // Modifies global database info factories
     [IssueLink("https://github.com/npgsql/npgsql/issues/4425")]
     public async Task Breaking_connection_while_loading_database_info()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource();
 
         await using var firstConn = dataSource.CreateConnection();
@@ -1695,7 +1909,7 @@ CREATE TABLE record ()");
         try
         {
             // Test the first time we load the database info
-            Assert.ThrowsAsync<IOException>(firstConn.OpenAsync);
+            await Assert.ThrowsAsync<IOException>(firstConn.OpenAsync);
         }
         finally
         {
@@ -1711,7 +1925,7 @@ CREATE TABLE record ()");
         try
         {
             // Make sure that the database info is now cached and won't be reloaded
-            Assert.DoesNotThrowAsync(secondConn.OpenAsync);
+            await Assert.DoesNotThrowAsync(secondConn.OpenAsync);
         }
         finally
         {
@@ -1721,8 +1935,57 @@ CREATE TABLE record ()");
 
     class BreakingDatabaseInfoFactory : INpgsqlDatabaseInfoFactory
     {
-        public Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+        public Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
             => throw conn.Break(new IOException());
+    }
+
+    [Test]
+    [NonParallelizable] // Modifies global database info factories
+    [IssueLink("https://github.com/npgsql/npgsql/issues/6633")]
+    public async Task Allow_to_query_while_loading_database_info([Values] bool async)
+    {
+        await using var dataSource = CreateDataSource();
+
+        var factory = new QueryingDatabaseInfoFactory(dataSource);
+        NpgsqlDatabaseInfo.RegisterFactory(factory);
+        try
+        {
+            await using var _ = async
+                ? await dataSource.OpenConnectionAsync()
+                : dataSource.OpenConnection();
+            Assert.That(factory.QueryExecuted, Is.True);
+        }
+        finally
+        {
+            NpgsqlDatabaseInfo.ResetFactories();
+        }
+    }
+
+    class QueryingDatabaseInfoFactory(NpgsqlDataSource dataSource) : INpgsqlDatabaseInfoFactory
+    {
+        public async Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async,
+            CancellationToken cancellationToken)
+        {
+            // The factory is registered globally, so leave the connectors of other data sources (e.g. of tests running
+            // in parallel) to the default factories
+            if (conn.DataSource != dataSource)
+                return null;
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1";
+
+            var result = async
+                ? await cmd.ExecuteScalarAsync(cancellationToken)
+                : cmd.ExecuteScalar();
+
+            Assert.That(result, Is.EqualTo(1));
+
+            QueryExecuted = true;
+
+            return null;
+        }
+
+        public bool QueryExecuted { get; private set; }
     }
 
     #region Logging tests
@@ -1774,12 +2037,9 @@ CREATE TABLE record ()");
         AssertLoggingStateContains(closedConnectionEvent, "Port", port);
         AssertLoggingStateContains(closedConnectionEvent, "Database", database);
 
-        if (!IsMultiplexing)
-        {
-            AssertLoggingStateContains(openedConnectionEvent, "ConnectorId", processId);
-            AssertLoggingStateContains(closingConnectionEvent, "ConnectorId", processId);
-            AssertLoggingStateContains(closedConnectionEvent, "ConnectorId", processId);
-        }
+        AssertLoggingStateContains(openedConnectionEvent, "ConnectorId", processId);
+        AssertLoggingStateContains(closingConnectionEvent, "ConnectorId", processId);
+        AssertLoggingStateContains(closedConnectionEvent, "ConnectorId", processId);
 
         var ids = new[]
         {
@@ -1796,9 +2056,6 @@ CREATE TABLE record ()");
     [Test]
     public async Task Log_Open_Close_physical()
     {
-        if (IsMultiplexing)
-            return;
-
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString) { Pooling = false };
         await using var dataSource = CreateLoggingDataSource(out var listLoggerProvider, csb.ToString());
         await using var conn = dataSource.CreateConnection();

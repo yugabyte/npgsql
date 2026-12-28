@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,10 +20,8 @@ sealed record NpgsqlDataSourceConfiguration(string? Name,
     TimeSpan PeriodicPasswordSuccessRefreshInterval,
     TimeSpan PeriodicPasswordFailureRefreshInterval,
     PgTypeInfoResolverChain ResolverChain,
+    IEnumerable<DbTypeResolverFactory> DbTypeResolverFactories,
     INpgsqlNameTranslator DefaultNameTranslator,
     Action<NpgsqlConnection>? ConnectionInitializer,
-    Func<NpgsqlConnection, Task>? ConnectionInitializerAsync
-#if NET7_0_OR_GREATER
-    ,Action<NegotiateAuthenticationClientOptions>? NegotiateOptionsCallback
-#endif
-    );
+    Func<NpgsqlConnection, Task>? ConnectionInitializerAsync,
+    Action<NegotiateAuthenticationClientOptions>? NegotiateOptionsCallback);

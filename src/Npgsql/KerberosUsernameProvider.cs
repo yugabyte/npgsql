@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -11,9 +11,9 @@ namespace YBNpgsql;
 /// Launches MIT Kerberos klist and parses out the default principal from it.
 /// Caches the result.
 /// </summary>
-sealed class KerberosUsernameProvider
+static class KerberosUsernameProvider
 {
-    static bool _performedDetection;
+    static volatile bool _performedDetection;
     static string? _principalWithRealm;
     static string? _principalWithoutRealm;
 
@@ -61,11 +61,7 @@ sealed class KerberosUsernameProvider
             var line = default(string);
             for (var i = 0; i < 2; i++)
                 // ReSharper disable once MethodHasAsyncOverload
-#if NET7_0_OR_GREATER
                 if ((line = async ? await process.StandardOutput.ReadLineAsync(cancellationToken).ConfigureAwait(false) : process.StandardOutput.ReadLine()) == null)
-#else
-                if ((line = async ? await process.StandardOutput.ReadLineAsync().ConfigureAwait(false) : process.StandardOutput.ReadLine()) == null)
-#endif
                 {
                     connectionLogger.LogDebug("Unexpected output from klist, aborting Kerberos username detection");
                     return null;

@@ -1,4 +1,4 @@
-﻿using YBNpgsqlTypes;
+using YBNpgsqlTypes;
 
 namespace YBNpgsql.Replication;
 

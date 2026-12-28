@@ -7,13 +7,10 @@ namespace YBNpgsql.NodaTime.Internal;
 
 sealed class DurationConverter : PgBufferedConverter<Duration>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int)) };
 
-    protected override Duration ReadCore(PgReader reader)
+    public override Duration Read(PgReader reader)
     {
         var microsecondsInDay = reader.ReadInt64();
         var days = reader.ReadInt32();
@@ -25,7 +22,7 @@ sealed class DurationConverter : PgBufferedConverter<Duration>
         return Duration.FromDays(days) + Duration.FromNanoseconds(microsecondsInDay * 1000);
     }
 
-    protected override void WriteCore(PgWriter writer, Duration value)
+    public override void Write(PgWriter writer, Duration value)
     {
         const long microsecondsPerSecond = 1_000_000;
 

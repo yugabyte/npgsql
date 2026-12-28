@@ -1,4 +1,4 @@
-﻿namespace YBNpgsql.BackendMessages;
+namespace YBNpgsql.BackendMessages;
 
 sealed class EmptyQueryMessage : IBackendMessage
 {

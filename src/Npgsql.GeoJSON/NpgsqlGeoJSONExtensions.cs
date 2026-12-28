@@ -1,4 +1,4 @@
-﻿using YBNpgsql.GeoJSON;
+using YBNpgsql.GeoJSON;
 using YBNpgsql.GeoJSON.Internal;
 using YBNpgsql.TypeMapping;
 

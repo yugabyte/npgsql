@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -57,7 +57,7 @@ public class PrepareTests: TestBase
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3443")]
-    public void Bug3443()
+    public async Task Bug3443()
     {
         using var conn = OpenConnectionAndUnprepare();
         using var cmd = new NpgsqlCommand("SELECT 1", conn);
@@ -65,7 +65,7 @@ public class PrepareTests: TestBase
         Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1));
         Assert.That(cmd.IsPrepared, Is.False);
 
-        Assert.ThrowsAsync<OperationCanceledException>(() => cmd.PrepareAsync(new(canceled: true)));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => cmd.PrepareAsync(new(canceled: true)));
         AssertNumPreparedStatements(conn, 0);
         Assert.That(cmd.IsPrepared, Is.False);
 
@@ -726,17 +726,6 @@ public class PrepareTests: TestBase
     }
 
     [Test]
-    public void Multiplexing_not_supported()
-    {
-        using var dataSource = CreateDataSource(csb => csb.Multiplexing = true);
-        using var conn = dataSource.OpenConnection();
-        using var cmd = new NpgsqlCommand("SELECT 1", conn);
-
-        Assert.That(() => cmd.Prepare(), Throws.Exception.TypeOf<NotSupportedException>());
-        Assert.That(() => conn.UnprepareAll(), Throws.Exception.TypeOf<NotSupportedException>());
-    }
-
-    [Test]
     public async Task Explicitly_prepared_statement_invalidation([Values] bool prepareAfterError, [Values] bool unprepareAfterError)
     {
         await using var dataSource = CreateDataSource(csb =>
@@ -753,31 +742,31 @@ public class PrepareTests: TestBase
         await connection.ExecuteNonQueryAsync($"ALTER TABLE {table} RENAME COLUMN foo TO bar");
 
         // Since we've changed the table schema, the next execution of the prepared statement will error with 0A000
-        var exception = Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync())!;
+        var exception = (await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync()))!;
         Assert.That(exception.SqlState, Is.EqualTo(PostgresErrorCodes.FeatureNotSupported)); // cached plan must not change result type
-        Assert.IsFalse(command.IsPrepared);
+        Assert.That(command.IsPrepared, Is.False);
 
         if (unprepareAfterError)
         {
             // Just check that calling unprepare after error doesn't break anything
             await command.UnprepareAsync();
-            Assert.IsFalse(command.IsPrepared);
+            Assert.That(command.IsPrepared, Is.False);
         }
 
         if (prepareAfterError)
         {
             // If we explicitly prepare after error, we should replace the previous prepared statement with a new one
             await command.PrepareAsync();
-            Assert.IsTrue(command.IsPrepared);
+            Assert.That(command.IsPrepared);
         }
 
         // However, Npgsql should invalidate the prepared statement in this case, so the next execution should work
-        Assert.DoesNotThrowAsync(() => command.ExecuteNonQueryAsync());
+        await Assert.DoesNotThrowAsync(() => command.ExecuteNonQueryAsync());
 
         if (!prepareAfterError)
         {
             // The command is unprepared, though. It's the user's responsibility to re-prepare if they wish.
-            Assert.False(command.IsPrepared);
+            Assert.That(command.IsPrepared, Is.False);
         }
     }
 

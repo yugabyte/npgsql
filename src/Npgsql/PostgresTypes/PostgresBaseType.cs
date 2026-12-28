@@ -1,4 +1,4 @@
-﻿
+
 using YBNpgsql.Internal.Postgres;
 
 namespace YBNpgsql.PostgresTypes;

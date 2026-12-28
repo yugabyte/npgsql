@@ -8,11 +8,9 @@ using static YBNpgsql.Tests.TestUtil;
 
 namespace YBNpgsql.Tests;
 
-[TestFixture(MultiplexingMode.NonMultiplexing, CommandBehavior.Default)]
-[TestFixture(MultiplexingMode.Multiplexing, CommandBehavior.Default)]
-[TestFixture(MultiplexingMode.NonMultiplexing, CommandBehavior.SequentialAccess)]
-[TestFixture(MultiplexingMode.Multiplexing, CommandBehavior.SequentialAccess)]
-public class BatchTests : MultiplexingTestBase
+[TestFixture(CommandBehavior.Default)]
+[TestFixture(CommandBehavior.SequentialAccess)]
+public class BatchTests : TestBase, IDisposable
 {
     #region Parameters
 
@@ -294,10 +292,10 @@ public class BatchTests : MultiplexingTestBase
     }
 
     [Test]
-    public void CanCreateParameter() => Assert.True(new NpgsqlBatchCommand().CanCreateParameter);
+    public void CanCreateParameter() => Assert.That(new NpgsqlBatchCommand().CanCreateParameter);
 
     [Test]
-    public void CreateParameter() => Assert.NotNull(new NpgsqlBatchCommand().CreateParameter());
+    public void CreateParameter() => Assert.That(new NpgsqlBatchCommand().CreateParameter(), Is.Not.Null);
 
     #endregion NpgsqlBatchCommand
 
@@ -399,7 +397,7 @@ public class BatchTests : MultiplexingTestBase
             EnableErrorBarriers = withErrorBarriers
         };
 
-        var exception = Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+        var exception = (await Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
         Assert.That(exception.BatchCommand, Is.SameAs(batch.BatchCommands[0]));
 
         Assert.That(await conn.ExecuteScalarAsync($"SELECT count(*) FROM {table}"), withErrorBarriers
@@ -423,7 +421,7 @@ public class BatchTests : MultiplexingTestBase
             EnableErrorBarriers = withErrorBarriers
         };
 
-        var exception = Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+        var exception = (await Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
         Assert.That(exception.BatchCommand, Is.SameAs(batch.BatchCommands[1]));
 
         Assert.That(await conn.ExecuteScalarAsync($"SELECT count(*) FROM {table}"), withErrorBarriers
@@ -453,7 +451,7 @@ public class BatchTests : MultiplexingTestBase
         if (withErrorBarriers)
         {
             // A Sync is inserted after each command, so all commands are executed and all exceptions are thrown as an AggregateException
-            var exception = Assert.ThrowsAsync<NpgsqlException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+            var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
             var aggregateException = (AggregateException)exception.InnerException!;
             Assert.That(((PostgresException)aggregateException.InnerExceptions[0]).BatchCommand, Is.SameAs(batch.BatchCommands[1]));
             Assert.That(((PostgresException)aggregateException.InnerExceptions[1]).BatchCommand, Is.SameAs(batch.BatchCommands[3]));
@@ -464,7 +462,7 @@ public class BatchTests : MultiplexingTestBase
         {
             // PG skips all commands after the first error; an exception is only raised for the first one, and the entire batch is
             // rolled back (implicit transaction).
-            var exception = Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+            var exception = (await Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
             Assert.That(exception.BatchCommand, Is.SameAs(batch.BatchCommands[1]));
 
             Assert.That(await conn.ExecuteScalarAsync($"SELECT count(*) FROM {table}"), Is.EqualTo(0));
@@ -477,7 +475,7 @@ public class BatchTests : MultiplexingTestBase
     public async Task Batch_close_dispose_reader_with_multiple_errors([Values] bool withErrorBarriers, [Values] bool dispose)
     {
         // Create a temp pool since we dispose the reader (and check the state afterwards) and it can be reused by another connection
-        await using var dataSource = CreateDataSource();
+        await using var dataSource = CreateDataSource(x => x.IncludeFailedBatchedCommand = true);
         await using var conn = await dataSource.OpenConnectionAsync();
         var table = await CreateTempTable(conn, "id INT");
 
@@ -500,13 +498,13 @@ public class BatchTests : MultiplexingTestBase
             if (withErrorBarriers)
             {
                 // A Sync is inserted after each command, so all commands are executed and all exceptions are thrown as an AggregateException
-                var exception = Assert.ThrowsAsync<NpgsqlException>(async () =>
+                var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () =>
                 {
                     if (dispose)
                         await reader.DisposeAsync();
                     else
                         await reader.CloseAsync();
-                })!;
+                }))!;
                 var aggregateException = (AggregateException)exception.InnerException!;
                 Assert.That(((PostgresException)aggregateException.InnerExceptions[0]).BatchCommand, Is.SameAs(batch.BatchCommands[2]));
                 Assert.That(((PostgresException)aggregateException.InnerExceptions[1]).BatchCommand, Is.SameAs(batch.BatchCommands[4]));
@@ -515,13 +513,13 @@ public class BatchTests : MultiplexingTestBase
             {
                 // PG skips all commands after the first error; an exception is only raised for the first one, and the entire batch is
                 // rolled back (implicit transaction).
-                var exception = Assert.ThrowsAsync<PostgresException>(async () =>
+                var exception = (await Assert.ThrowsAsync<PostgresException>(async () =>
                 {
                     if (dispose)
                         await reader.DisposeAsync();
                     else
                         await reader.CloseAsync();
-                })!;
+                }))!;
 
                 Assert.That(exception.BatchCommand, Is.SameAs(batch.BatchCommands[2]));
             }
@@ -586,7 +584,7 @@ public class BatchTests : MultiplexingTestBase
         };
 
         // A Sync is placed after the 2nd command (INVALID SQL), so the 1st command is rolled back but not the 3rd.
-        var exception = Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+        var exception = (await Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
         Assert.That(exception.BatchCommand, Is.SameAs(batch.BatchCommands[1]));
 
         Assert.That(await conn.ExecuteScalarAsync($"SELECT id FROM {table} ORDER BY id"), Is.EqualTo(9));
@@ -669,12 +667,30 @@ public class BatchTests : MultiplexingTestBase
     }
 
     [Test]
-    public async Task Semicolon_is_not_allowed()
+    public async Task Semicolon_is_not_allowed_with_no_parameters()
     {
         await using var conn = await OpenConnectionAsync();
         await using var batch = new NpgsqlBatch(conn)
         {
             BatchCommands = { new("SELECT 1; SELECT 2") }
+        };
+
+        Assert.That(() => batch.ExecuteReaderAsync(Behavior), Throws.Exception.TypeOf<PostgresException>());
+    }
+
+    [Test]
+    public async Task Semicolon_is_not_allowed_with_named_parameters()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var batch = new NpgsqlBatch(conn)
+        {
+            BatchCommands =
+            {
+                new("SELECT @p1; SELECT 2")
+                {
+                    Parameters = { new("p1", 1) }
+                }
+            }
         };
 
         Assert.That(() => batch.ExecuteReaderAsync(Behavior), Throws.Exception.TypeOf<NotSupportedException>());
@@ -695,14 +711,14 @@ LANGUAGE 'plpgsql'");
         var batch = conn.CreateBatch();
         batch.BatchCommands.Add(new($"SELECT {function}()"));
 
-        var e = Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior))!;
+        var e = (await Assert.ThrowsAsync<PostgresException>(async () => await batch.ExecuteReaderAsync(Behavior)))!;
         Assert.That(e.BatchCommand, Is.SameAs(batch.BatchCommands[0]));
 
         // Make sure the command isn't recycled by the connection when it's disposed - this is important since internal command
         // resources are referenced by the exception above, which is very likely to escape the using statement of the command.
         batch.Dispose();
         var cmd2 = conn.CreateBatch();
-        Assert.AreNotSame(cmd2, batch);
+        Assert.That(batch, Is.Not.SameAs(cmd2));
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/967")]
@@ -723,7 +739,7 @@ LANGUAGE 'plpgsql'");
 
         await using (var reader = await batch.ExecuteReaderAsync(Behavior))
         {
-            var e = Assert.ThrowsAsync<PostgresException>(async () => await reader.NextResultAsync())!;
+            var e = (await Assert.ThrowsAsync<PostgresException>(async () => await reader.NextResultAsync()))!;
             Assert.That(e.BatchCommand, Is.SameAs(batch.BatchCommands[1]));
         }
 
@@ -731,7 +747,7 @@ LANGUAGE 'plpgsql'");
         // resources are referenced by the exception above, which is very likely to escape the using statement of the command.
         batch.Dispose();
         var cmd2 = conn.CreateBatch();
-        Assert.AreNotSame(cmd2, batch);
+        Assert.That(batch, Is.Not.SameAs(cmd2));
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4202")]
@@ -804,11 +820,16 @@ LANGUAGE 'plpgsql'");
     readonly CommandBehavior Behavior;
     // ReSharper restore InconsistentNaming
 
-    public BatchTests(MultiplexingMode multiplexingMode, CommandBehavior behavior) : base(multiplexingMode)
+    NpgsqlDataSource? _dataSource;
+    protected override NpgsqlDataSource DataSource => _dataSource ??= CreateDataSource(csb => csb.IncludeFailedBatchedCommand = true);
+
+    public BatchTests(CommandBehavior behavior)
     {
         Behavior = behavior;
         IsSequential = (Behavior & CommandBehavior.SequentialAccess) != 0;
     }
+
+    public void Dispose() => DataSource.Dispose();
 
     #endregion
 }

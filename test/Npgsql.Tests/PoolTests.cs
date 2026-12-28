@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -23,8 +23,8 @@ class PoolTests : TestBase
     }
 
     [Test]
-    public void MinPoolSize_bigger_than_MaxPoolSize_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task MinPoolSize_bigger_than_MaxPoolSize_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb =>
             {
@@ -86,7 +86,7 @@ class PoolTests : TestBase
 
             await using var conn2 = dataSource.CreateConnection();
             var e = async
-                ? Assert.ThrowsAsync<NpgsqlException>(async () => await conn2.OpenAsync())!
+                ? (await Assert.ThrowsAsync<NpgsqlException>(async () => await conn2.OpenAsync()))!
                 : Assert.Throws<NpgsqlException>(() => conn2.Open())!;
 
             Assert.That(e.InnerException, Is.TypeOf<TimeoutException>());
@@ -140,15 +140,15 @@ class PoolTests : TestBase
     }
 
     [Test]
-    public void ConnectionPruningInterval_zero_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task ConnectionPruningInterval_zero_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb => csb.ConnectionPruningInterval = 0);
         });
 
     [Test]
-    public void ConnectionPruningInterval_bigger_than_ConnectionIdleLifetime_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task ConnectionPruningInterval_bigger_than_ConnectionIdleLifetime_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb =>
             {
@@ -316,7 +316,7 @@ class PoolTests : TestBase
                 }
 
                 // Now have one connection in the pool
-                Assert.True(PoolManager.Pools.TryGetValue(connString, out var pool));
+                Assert.That(PoolManager.Pools.TryGetValue(connString, out var pool));
                 AssertPoolState(pool, open: 1, idle: 1);
 
                 NpgsqlConnection.ClearPool(conn);
@@ -348,7 +348,7 @@ class PoolTests : TestBase
                 NpgsqlConnection.ClearPool(conn);
                 // conn is still busy but should get closed when returned to the pool
 
-                Assert.True(PoolManager.Pools.TryGetValue(connString, out pool));
+                Assert.That(PoolManager.Pools.TryGetValue(connString, out pool));
                 AssertPoolState(pool, open: 1, idle: 0);
             }
 
@@ -526,30 +526,6 @@ class PoolTests : TestBase
                 var result = await cmd.ExecuteScalarAsync();
                 Assert.That(result, Is.EqualTo(i));
             }));
-    }
-
-    // When multiplexing, and the pool is totally saturated (at Max Pool Size and 0 idle connectors), we select
-    // the connector with the least commands in flight and execute on it. We must never select a connector with
-    // a pending transaction on it.
-    // TODO: Test not tested
-    [Test]
-    [Ignore("Multiplexing: fails")]
-    public async Task MultiplexedCommandDoesntGetExecutedOnTransactionedConnector()
-    {
-        await using var dataSource = CreateDataSource(csb =>
-        {
-            csb.MaxPoolSize = 1;
-            csb.Timeout = 1;
-        });
-
-        await using var connWithTx = await dataSource.OpenConnectionAsync();
-        await using var tx = await connWithTx.BeginTransactionAsync();
-        // connWithTx should now be bound with the only physical connector available.
-        // Any commands execute should timeout
-
-        await using var conn2 = await dataSource.OpenConnectionAsync();
-        await using var cmd = new NpgsqlCommand("SELECT 1", conn2);
-        Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteScalarAsync());
     }
 
     #endregion

@@ -244,8 +244,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _port;
         set
         {
-            if (value <= 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Invalid port: " + value);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
 
             _port = value;
             SetValue(nameof(Port), value);
@@ -481,6 +480,25 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     internal SslNegotiation? UserProvidedSslNegotiation { get; private set; }
 
     /// <summary>
+    /// Controls whether GSS encryption is required, disabled or preferred, depending on server support.
+    /// </summary>
+    [Category("Security")]
+    [Description("Controls whether GSS encryption is required, disabled or preferred, depending on server support.")]
+    [DisplayName("GSS Encryption Mode")]
+    [NpgsqlConnectionStringProperty]
+    public GssEncryptionMode GssEncryptionMode
+    {
+        get => UserProvidedGssEncMode ?? GssEncryptionMode.Prefer;
+        set
+        {
+            UserProvidedGssEncMode = value;
+            SetValue(nameof(GssEncryptionMode), value);
+        }
+    }
+
+    internal GssEncryptionMode? UserProvidedGssEncMode { get; private set; }
+
+    /// <summary>
     /// Location of a client certificate to be sent to the server.
     /// </summary>
     [Category("Security")]
@@ -596,6 +614,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Category("Security")]
     [Description("The Kerberos realm to be used for authentication.")]
     [DisplayName("Include Realm")]
+    [DefaultValue(true)]
     [NpgsqlConnectionStringProperty]
     public bool IncludeRealm
     {
@@ -666,6 +685,24 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     bool _includeErrorDetail;
 
     /// <summary>
+    /// When enabled, failed statements are included on <see cref="NpgsqlException.BatchCommand" />.
+    /// </summary>
+    [Category("Security")]
+    [Description("When enabled, failed batched commands are included on NpgsqlException.BatchCommand.")]
+    [DisplayName("Include Failed Batched Command")]
+    [NpgsqlConnectionStringProperty]
+    public bool IncludeFailedBatchedCommand
+    {
+        get => _includeFailedBatchedCommand;
+        set
+        {
+            _includeFailedBatchedCommand = value;
+            SetValue(nameof(IncludeFailedBatchedCommand), value);
+        }
+    }
+    bool _includeFailedBatchedCommand;
+
+    /// <summary>
     /// Controls whether channel binding is required, disabled or preferred, depending on server support.
     /// </summary>
     [Category("Security")]
@@ -683,6 +720,70 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         }
     }
     ChannelBinding _channelBinding;
+
+    /// <summary>
+    /// Controls the available authentication methods.
+    /// </summary>
+    [Category("Security")]
+    [Description("Controls the available authentication methods.")]
+    [DisplayName("Require Auth")]
+    [NpgsqlConnectionStringProperty]
+    public string? RequireAuth
+    {
+        get => _requireAuth;
+        set
+        {
+            RequireAuthModes = ParseAuthMode(value);
+            _requireAuth = value;
+            SetValue(nameof(RequireAuth), value);
+        }
+    }
+    string? _requireAuth;
+
+    internal RequireAuthMode RequireAuthModes { get; private set; }
+
+    internal static RequireAuthMode ParseAuthMode(string? value)
+    {
+        var modes = value?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (modes is not { Length: > 0 })
+            return RequireAuthMode.All;
+
+        var isNegative = false;
+        RequireAuthMode parsedModes = default;
+        for (var i = 0; i < modes.Length; i++)
+        {
+            var mode = modes[i];
+            var modeToParse = mode.AsSpan();
+            if (mode.StartsWith('!'))
+            {
+                if (i > 0 && !isNegative)
+                    throw new ArgumentException("Mixing both positive and negative authentication methods is not supported");
+
+                modeToParse = modeToParse.Slice(1);
+                isNegative = true;
+            }
+            else
+            {
+                if (i > 0 && isNegative)
+                    throw new ArgumentException("Mixing both positive and negative authentication methods is not supported");
+            }
+
+            // Explicitly disallow 'All' as libpq doesn't have it
+            if (!Enum.TryParse<RequireAuthMode>(modeToParse, out var parsedMode) || parsedMode == RequireAuthMode.All)
+                throw new ArgumentException($"Unable to parse authentication method \"{modeToParse}\"");
+
+            parsedModes |= parsedMode;
+        }
+
+        var allowedModes = isNegative
+            ? (RequireAuthMode)(RequireAuthMode.All - parsedModes)
+            : parsedModes;
+
+        if (allowedModes == default)
+            throw new ArgumentException($"No authentication method is allowed. Check \"{nameof(RequireAuth)}\" in connection string.");
+
+        return allowedModes;
+    }
 
     #endregion
 
@@ -720,8 +821,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _minPoolSize;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "MinPoolSize can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _minPoolSize = value;
             SetValue(nameof(MinPoolSize), value);
@@ -742,8 +842,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _maxPoolSize;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "MaxPoolSize can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _maxPoolSize = value;
             SetValue(nameof(MaxPoolSize), value);
@@ -836,8 +935,8 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _timeout;
         set
         {
-            if (value < 0 || value > NpgsqlConnection.TimeoutLimit)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "Timeout must be between 0 and " + NpgsqlConnection.TimeoutLimit);
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, NpgsqlConnection.TimeoutLimit);
 
             _timeout = value;
             SetValue(nameof(Timeout), value);
@@ -861,8 +960,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _commandTimeout;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "CommandTimeout can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _commandTimeout = value;
             SetValue(nameof(CommandTimeout), value);
@@ -885,8 +983,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _cancellationTimeout;
         set
         {
-            if (value < -1)
-                throw new ArgumentOutOfRangeException(nameof(value), value, $"{nameof(CancellationTimeout)} can't less than -1");
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, -1);
 
             _cancellationTimeout = value;
             SetValue(nameof(CancellationTimeout), value);
@@ -923,7 +1020,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
 
         set
         {
-            TargetSessionAttributesParsed = value is null ? null : ParseTargetSessionAttributes(value);
+            TargetSessionAttributesParsed = value is null ? null : ParseTargetSessionAttributes(value.ToLowerInvariant());
             SetValue(nameof(TargetSessionAttributes), value);
         }
     }
@@ -1049,8 +1146,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _hostRecheckSeconds;
         set
         {
-            if (value < 0)
-                throw new ArgumentException($"{HostRecheckSeconds} cannot be negative", nameof(HostRecheckSeconds));
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
             _hostRecheckSeconds = value;
             SetValue(nameof(HostRecheckSeconds), value);
         }
@@ -1074,8 +1170,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _keepAlive;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "KeepAlive can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _keepAlive = value;
             SetValue(nameof(KeepAlive), value);
@@ -1115,8 +1210,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _tcpKeepAliveTime;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "TcpKeepAliveTime can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _tcpKeepAliveTime = value;
             SetValue(nameof(TcpKeepAliveTime), value);
@@ -1137,8 +1231,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _tcpKeepAliveInterval;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "TcpKeepAliveInterval can't be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _tcpKeepAliveInterval = value;
             SetValue(nameof(TcpKeepAliveInterval), value);
@@ -1234,8 +1327,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _maxAutoPrepare;
         set
         {
-            if (value < 0)
-                throw new ArgumentOutOfRangeException(nameof(value), value, $"{nameof(MaxAutoPrepare)} cannot be negative");
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
 
             _maxAutoPrepare = value;
             SetValue(nameof(MaxAutoPrepare), value);
@@ -1257,8 +1349,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         get => _autoPrepareMinUsages;
         set
         {
-            if (value < 1)
-                throw new ArgumentOutOfRangeException(nameof(value), value, $"{nameof(AutoPrepareMinUsages)} must be 1 or greater");
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
 
             _autoPrepareMinUsages = value;
             SetValue(nameof(AutoPrepareMinUsages), value);
@@ -1348,50 +1439,6 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
 
     #endregion
 
-    #region Multiplexing
-
-    /// <summary>
-    /// Enables multiplexing, which allows more efficient use of connections.
-    /// </summary>
-    [Category("Multiplexing")]
-    [Description("Enables multiplexing, which allows more efficient use of connections.")]
-    [DisplayName("Multiplexing")]
-    [NpgsqlConnectionStringProperty]
-    [DefaultValue(false)]
-    public bool Multiplexing
-    {
-        get => _multiplexing;
-        set
-        {
-            _multiplexing = value;
-            SetValue(nameof(Multiplexing), value);
-        }
-    }
-    bool _multiplexing;
-
-    /// <summary>
-    /// When multiplexing is enabled, determines the maximum number of outgoing bytes to buffer before
-    /// flushing to the network.
-    /// </summary>
-    [Category("Multiplexing")]
-    [Description("When multiplexing is enabled, determines the maximum number of outgoing bytes to buffer before " +
-                 "flushing to the network.")]
-    [DisplayName("Write Coalescing Buffer Threshold Bytes")]
-    [NpgsqlConnectionStringProperty]
-    [DefaultValue(1000)]
-    public int WriteCoalescingBufferThresholdBytes
-    {
-        get => _writeCoalescingBufferThresholdBytes;
-        set
-        {
-            _writeCoalescingBufferThresholdBytes = value;
-            SetValue(nameof(WriteCoalescingBufferThresholdBytes), value);
-        }
-    }
-    int _writeCoalescingBufferThresholdBytes;
-
-    #endregion
-
     #region Properties - Obsolete
 
     /// <summary>
@@ -1401,7 +1448,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Description("Load table composite type definitions, and not just free-standing composite types.")]
     [DisplayName("Load Table Composites")]
     [NpgsqlConnectionStringProperty]
-    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes for more information.")]
+    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes at https://www.npgsql.org/doc/release-notes/9.0.html#obsoleted-the-server-compatibility-mode-and-load-table-composites-connection-string-parameters for more information.")]
     public bool LoadTableComposites
     {
         get => _loadTableComposites;
@@ -1420,7 +1467,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Description("A compatibility mode for special PostgreSQL server types.")]
     [DisplayName("Server Compatibility Mode")]
     [NpgsqlConnectionStringProperty]
-    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes for more information.")]
+    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes at https://www.npgsql.org/doc/release-notes/9.0.html#obsoleted-the-server-compatibility-mode-and-load-table-composites-connection-string-parameters for more information.")]
     public ServerCompatibilityMode ServerCompatibilityMode
     {
         // Physical replication connections don't allow regular queries, so we can't load types from PG
@@ -1562,10 +1609,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
 
     internal void PostProcessAndValidate()
     {
-        if (string.IsNullOrWhiteSpace(Host))
-            throw new ArgumentException("Host can't be null");
-        if (Multiplexing && !Pooling)
-            throw new ArgumentException("Pooling must be on to use multiplexing");
+        ArgumentException.ThrowIfNullOrWhiteSpace(Host);
         if (SslNegotiation == SslNegotiation.Direct && SslMode is not SslMode.Require and not SslMode.VerifyCA and not SslMode.VerifyFull)
             throw new ArgumentException("SSL Mode has to be Require or higher to be used with direct SSL Negotiation");
 
@@ -1738,9 +1782,22 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         foreach (var value in propertyDescriptors.Values)
         {
             var d = (PropertyDescriptor)value;
+            var isConnectionStringProperty = false;
+            var isObsolete = false;
             foreach (var attribute in d.Attributes)
-                if (attribute is NpgsqlConnectionStringPropertyAttribute or ObsoleteAttribute)
-                    toRemove.Add(d);
+            {
+                if (attribute is NpgsqlConnectionStringPropertyAttribute)
+                {
+                    isConnectionStringProperty = true;
+                }
+                else if (attribute is ObsoleteAttribute)
+                {
+                    isObsolete = true;
+                }
+            }
+
+            if (!isConnectionStringProperty || isObsolete)
+                toRemove.Add(d);
         }
 
         foreach (var o in toRemove)
@@ -1825,6 +1882,25 @@ public enum SslNegotiation
     /// Start SSL handshake directly after establishing the TCP/IP connection.
     /// </summary>
     Direct
+}
+
+/// <summary>
+/// Specifies how to manage GSS encryption.
+/// </summary>
+public enum GssEncryptionMode
+{
+    /// <summary>
+    /// GSS encryption is disabled. If the server requires GSS encryption, the connection will fail.
+    /// </summary>
+    Disable,
+    /// <summary>
+    /// Prefer GSS encrypted connections if the server allows them, but allow connections without GSS encryption.
+    /// </summary>
+    Prefer,
+    /// <summary>
+    /// Fail the connection if the server doesn't support GSS encryption.
+    /// </summary>
+    Require
 }
 
 /// <summary>
@@ -1934,6 +2010,42 @@ public enum LoadBalanceHosts
     ///
     /// </summary>
     True
+}
+
+/// <summary>
+/// Specifies which authentication methods are supported.
+/// </summary>
+[Flags]
+enum RequireAuthMode
+{
+    /// <summary>
+    /// Plaintext password.
+    /// </summary>
+    Password = 1,
+    /// <summary>
+    /// MD5 hashed password.
+    /// </summary>
+    MD5 = 2,
+    /// <summary>
+    /// Kerberos.
+    /// </summary>
+    GSS = 4,
+    /// <summary>
+    /// Windows SSPI.
+    /// </summary>
+    SSPI = 8,
+    /// <summary>
+    /// SASL.
+    /// </summary>
+    ScramSHA256 = 16,
+    /// <summary>
+    /// No authentication exchange.
+    /// </summary>
+    None = 32,
+    /// <summary>
+    /// All authentication methods. For internal use.
+    /// </summary>
+    All = Password | MD5 | GSS | SSPI | ScramSHA256 | None
 }
 
 #endregion

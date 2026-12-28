@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 YBNpgsql.GeoJSON.CrsMap
 YBNpgsql.GeoJSON.CrsMapExtensions
 YBNpgsql.GeoJSONOptions
@@ -11,3 +11,5 @@ static YBNpgsql.GeoJSON.CrsMapExtensions.GetCrsMap(this YBNpgsql.NpgsqlDataSourc
 static YBNpgsql.GeoJSON.CrsMapExtensions.GetCrsMapAsync(this YBNpgsql.NpgsqlDataSource! dataSource) -> System.Threading.Tasks.Task<YBNpgsql.GeoJSON.CrsMap!>!
 static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson(this YBNpgsql.TypeMapping.INpgsqlTypeMapper! mapper, YBNpgsql.GeoJSON.CrsMap! crsMap, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
 static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson(this YBNpgsql.TypeMapping.INpgsqlTypeMapper! mapper, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
+static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson<TMapper>(this TMapper mapper, YBNpgsql.GeoJSON.CrsMap! crsMap, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> TMapper
+static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson<TMapper>(this TMapper mapper, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> TMapper

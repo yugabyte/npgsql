@@ -76,7 +76,7 @@ public class DataSourceTests : TestBase
 
         await using (var reader = async ? await command.ExecuteReaderAsync() : command.ExecuteReader())
         {
-            Assert.True(reader.Read());
+            Assert.That(reader.Read());
             Assert.That(reader.GetInt32(0), Is.EqualTo(1));
         }
 
@@ -125,10 +125,10 @@ public class DataSourceTests : TestBase
 
         using (var reader = async ? await batch.ExecuteReaderAsync() : batch.ExecuteReader())
         {
-            Assert.True(reader.Read());
+            Assert.That(reader.Read());
             Assert.That(reader.GetInt32(0), Is.EqualTo(1));
-            Assert.True(reader.NextResult());
-            Assert.True(reader.Read());
+            Assert.That(reader.NextResult());
+            Assert.That(reader.Read());
             Assert.That(reader.GetInt32(0), Is.EqualTo(2));
         }
 
@@ -289,37 +289,13 @@ public class DataSourceTests : TestBase
     }
 
     [Test]
-    public async Task Executing_command_on_disposed_datasource([Values] bool multiplexing)
+    public async Task Executing_command_on_disposed_datasource()
     {
-        var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
-        {
-            Multiplexing = multiplexing
-        };
-        DbDataSource dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
+        DbDataSource dataSource = NpgsqlDataSource.Create(ConnectionString);
         await using (var _ = await dataSource.OpenConnectionAsync()) {}
         await dataSource.DisposeAsync();
         await using var command = dataSource.CreateCommand("SELECT 1");
-        Assert.ThrowsAsync<ObjectDisposedException>(command.ExecuteNonQueryAsync);
-    }
-
-    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4840")]
-    public async Task Multiplexing_connectionless_command_open_connection()
-    {
-        var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
-        {
-            Multiplexing = true
-        };
-        await using var dataSource = NpgsqlDataSource.Create(csb.ConnectionString);
-
-        await using var conn = await dataSource.OpenConnectionAsync();
-        await using var _ = await conn.BeginTransactionAsync();
-
-        await using var command = dataSource.CreateCommand();
-        command.CommandText = "SELECT 1";
-
-        await using var reader = await command.ExecuteReaderAsync();
-        Assert.True(reader.Read());
-        Assert.That(reader.GetInt32(0), Is.EqualTo(1));
+        await Assert.ThrowsAsync<ObjectDisposedException>(command.ExecuteNonQueryAsync);
     }
 
     [Test]
@@ -400,13 +376,13 @@ public class DataSourceTests : TestBase
         else
             dataSource.ReloadTypes();
 
-        Assert.ThrowsAsync<InvalidCastException>(async () => await connection.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.ThrowsAsync<InvalidCastException>(async () => await connection.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
 
         // Close connection and reopen to make sure it picks up the new type and mapping from the data source
         await connection.CloseAsync();
         await connection.OpenAsync();
 
-        Assert.DoesNotThrowAsync(async () => await connection.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.DoesNotThrowAsync(async () => await connection.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
     }
 
     [Test]
@@ -430,14 +406,14 @@ public class DataSourceTests : TestBase
         else
             dataSource1.ReloadTypes();
 
-        Assert.ThrowsAsync<InvalidCastException>(async () => await connection1.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
-        Assert.ThrowsAsync<InvalidCastException>(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.ThrowsAsync<InvalidCastException>(async () => await connection1.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.ThrowsAsync<InvalidCastException>(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
 
         // Close connection and reopen to check that the new type and mapping is not available in dataSource2
         await connection2.CloseAsync();
         await connection2.OpenAsync();
 
-        Assert.ThrowsAsync<InvalidCastException>(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.ThrowsAsync<InvalidCastException>(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
 
         await dataSource2.ReloadTypesAsync();
 
@@ -445,7 +421,7 @@ public class DataSourceTests : TestBase
         await connection2.CloseAsync();
         await connection2.OpenAsync();
 
-        Assert.DoesNotThrowAsync(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
+        await Assert.DoesNotThrowAsync(async () => await connection2.ExecuteScalarAsync($"SELECT 'happy'::{type}"));
     }
 
     enum Mood { Sad, Ok, Happy }

@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using YBNpgsql.Internal.Converters;
 using YBNpgsql.Internal.Postgres;
@@ -43,10 +44,19 @@ sealed class JsonTypeInfoResolverFactory(JsonSerializerOptions? serializerOption
                 var jsonb = dataTypeName == DataTypeNames.Jsonb;
                 mappings.AddType<JsonDocument>(dataTypeName, (options, mapping, _) =>
                         mapping.CreateInfo(options,
-                            new JsonConverter<JsonDocument, JsonDocument>(jsonb, options.TextEncoding, serializerOptions)));
+                            new JsonConverter<JsonDocument, JsonDocument>(jsonb, serializerOptions)));
                 mappings.AddStructType<JsonElement>(dataTypeName, (options, mapping, _) =>
                     mapping.CreateInfo(options,
-                        new JsonConverter<JsonElement, JsonElement>(jsonb, options.TextEncoding, serializerOptions)));
+                        new JsonConverter<JsonElement, JsonElement>(jsonb, serializerOptions)));
+
+                mappings.AddType<JsonNode>(dataTypeName, (options, mapping, _) =>
+                    mapping.CreateInfo(options, new JsonConverter<JsonNode, JsonNode>(jsonb, serializerOptions)));
+                mappings.AddType<JsonObject>(dataTypeName, (options, mapping, _) =>
+                    mapping.CreateInfo(options, new JsonConverter<JsonObject, JsonObject>(jsonb, serializerOptions)));
+                mappings.AddType<JsonArray>(dataTypeName, (options, mapping, _) =>
+                    mapping.CreateInfo(options, new JsonConverter<JsonArray, JsonArray>(jsonb, serializerOptions)));
+                mappings.AddType<JsonValue>(dataTypeName, (options, mapping, _) =>
+                    mapping.CreateInfo(options, new JsonConverter<JsonValue, JsonValue>(jsonb, serializerOptions)));
             }
 
             return mappings;
@@ -63,6 +73,14 @@ sealed class JsonTypeInfoResolverFactory(JsonSerializerOptions? serializerOption
                     return JsonMetadataServices.CreateValueInfo<JsonDocument>(options, JsonMetadataServices.JsonDocumentConverter);
                 if (type == typeof(JsonElement))
                     return JsonMetadataServices.CreateValueInfo<JsonElement>(options, JsonMetadataServices.JsonElementConverter);
+                if (type == typeof(JsonObject))
+                    return JsonMetadataServices.CreateValueInfo<JsonObject>(options, JsonMetadataServices.JsonObjectConverter);
+                if (type == typeof(JsonArray))
+                    return JsonMetadataServices.CreateValueInfo<JsonArray>(options, JsonMetadataServices.JsonArrayConverter);
+                if (type == typeof(JsonValue))
+                    return JsonMetadataServices.CreateValueInfo<JsonValue>(options, JsonMetadataServices.JsonValueConverter);
+                if (type == typeof(JsonNode))
+                    return JsonMetadataServices.CreateValueInfo<JsonNode>(options, JsonMetadataServices.JsonNodeConverter);
                 return null;
             }
         }
@@ -82,6 +100,10 @@ sealed class JsonTypeInfoResolverFactory(JsonSerializerOptions? serializerOption
             {
                 mappings.AddArrayType<JsonDocument>(dataTypeName);
                 mappings.AddStructArrayType<JsonElement>(dataTypeName);
+                mappings.AddArrayType<JsonObject>(dataTypeName);
+                mappings.AddArrayType<JsonArray>(dataTypeName);
+                mappings.AddArrayType<JsonValue>(dataTypeName);
+                mappings.AddArrayType<JsonNode>(dataTypeName);
             }
 
             return mappings;

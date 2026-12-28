@@ -47,13 +47,13 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverStructType<NpgsqlRange<DateTime>>(DataTypeNames.TsRange,
+                mappings.AddProviderStructType<NpgsqlRange<DateTime>>(DataTypeNames.TsRange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateRangeResolver(options,
+                        DateTimeTypeInfoProvider.CreateRangeProvider(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzRange),
                             options.GetCanonicalTypeId(DataTypeNames.TsRange),
                             options.EnableDateTimeInfinityConversions), requiresDataTypeName),
-                    isDefault: true);
+                    pgTypeIdClassified: true, isDefault: true);
             }
             mappings.AddStructType<NpgsqlRange<long>>(DataTypeNames.TsRange,
                 static (options, mapping, _) =>
@@ -72,13 +72,13 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverStructType<NpgsqlRange<DateTime>>(DataTypeNames.TsTzRange,
+                mappings.AddProviderStructType<NpgsqlRange<DateTime>>(DataTypeNames.TsTzRange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateRangeResolver(options,
+                        DateTimeTypeInfoProvider.CreateRangeProvider(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzRange),
                             options.GetCanonicalTypeId(DataTypeNames.TsRange),
                             options.EnableDateTimeInfinityConversions), requiresDataTypeName),
-                    isDefault: true);
+                    pgTypeIdClassified: true, isDefault: true);
                 mappings.AddStructType<NpgsqlRange<DateTimeOffset>>(DataTypeNames.TsTzRange,
                     static (options, mapping, _) => mapping.CreateInfo(options,
                         CreateRangeConverter(new DateTimeOffsetConverter(options.EnableDateTimeInfinityConversions), options)));
@@ -87,15 +87,16 @@ sealed partial class AdoTypeInfoResolverFactory
                 static (options, mapping, _) => mapping.CreateInfo(options, CreateRangeConverter(new Int8Converter<long>(), options)));
 
             // daterange
-            mappings.AddStructType<NpgsqlRange<DateTime>>(DataTypeNames.DateRange,
-                static (options, mapping, _) => mapping.CreateInfo(options,
-                    CreateRangeConverter(new DateTimeDateConverter(options.EnableDateTimeInfinityConversions), options)),
-                isDefault: true);
-            mappings.AddStructType<NpgsqlRange<int>>(DataTypeNames.DateRange,
-                static (options, mapping, _) => mapping.CreateInfo(options, CreateRangeConverter(new Int4Converter<int>(), options)));
             mappings.AddStructType<NpgsqlRange<DateOnly>>(DataTypeNames.DateRange,
                 static (options, mapping, _) =>
-                    mapping.CreateInfo(options, CreateRangeConverter(new DateOnlyDateConverter(options.EnableDateTimeInfinityConversions), options)));
+                    mapping.CreateInfo(options,
+                        CreateRangeConverter(new DateOnlyDateConverter(options.EnableDateTimeInfinityConversions), options)),
+                isDefault: true);
+            mappings.AddStructType<NpgsqlRange<DateTime>>(DataTypeNames.DateRange,
+                static (options, mapping, _) => mapping.CreateInfo(options,
+                    CreateRangeConverter(new DateTimeDateConverter(options.EnableDateTimeInfinityConversions), options)));
+            mappings.AddStructType<NpgsqlRange<int>>(DataTypeNames.DateRange,
+                static (options, mapping, _) => mapping.CreateInfo(options, CreateRangeConverter(new Int4Converter<int>(), options)));
 
             return mappings;
         }
@@ -121,7 +122,7 @@ sealed partial class AdoTypeInfoResolverFactory
             if (Statics.LegacyTimestampBehavior)
                 mappings.AddStructArrayType<NpgsqlRange<DateTime>>(DataTypeNames.TsRange);
             else
-                mappings.AddResolverStructArrayType<NpgsqlRange<DateTime>>(DataTypeNames.TsRange);
+                mappings.AddProviderStructArrayType<NpgsqlRange<DateTime>>(DataTypeNames.TsRange);
             mappings.AddStructArrayType<NpgsqlRange<long>>(DataTypeNames.TsRange);
 
             // tstzrange
@@ -132,7 +133,7 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverStructArrayType<NpgsqlRange<DateTime>>(DataTypeNames.TsTzRange);
+                mappings.AddProviderStructArrayType<NpgsqlRange<DateTime>>(DataTypeNames.TsTzRange);
                 mappings.AddStructArrayType<NpgsqlRange<DateTimeOffset>>(DataTypeNames.TsTzRange);
             }
             mappings.AddStructArrayType<NpgsqlRange<long>>(DataTypeNames.TsTzRange);

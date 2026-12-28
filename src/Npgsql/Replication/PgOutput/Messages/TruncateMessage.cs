@@ -1,4 +1,4 @@
-﻿using YBNpgsqlTypes;
+using YBNpgsqlTypes;
 using System;
 using System.Collections.Generic;
 

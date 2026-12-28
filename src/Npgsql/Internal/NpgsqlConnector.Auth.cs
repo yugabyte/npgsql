@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net.Security;
@@ -18,6 +18,12 @@ partial class NpgsqlConnector
 {
     async Task Authenticate(string username, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
+        var requiredAuthModes = Settings.RequireAuthModes;
+        if (requiredAuthModes == default)
+            requiredAuthModes = NpgsqlConnectionStringBuilder.ParseAuthMode(PostgresEnvironment.RequireAuth);
+
+        var authenticated = false;
+
         while (true)
         {
             timeout.CheckAndApply(this);
@@ -25,24 +31,38 @@ partial class NpgsqlConnector
             switch (msg.AuthRequestType)
             {
             case AuthenticationRequestType.Ok:
+                // If we didn't complete authentication, check whether it's allowed
+                if (!authenticated)
+                {
+                    // User requested GSS authentication, but server said that no auth is required
+                    // If and only if our connection is gss encrypted, we consider us already authenticated
+                    if (requiredAuthModes.HasFlag(RequireAuthMode.GSS) && IsGssEncrypted)
+                        return;
+                    ThrowIfNotAllowed(requiredAuthModes, RequireAuthMode.None);
+                }
                 return;
 
             case AuthenticationRequestType.CleartextPassword:
+                ThrowIfNotAllowed(requiredAuthModes, RequireAuthMode.Password);
                 await AuthenticateCleartext(username, async, cancellationToken).ConfigureAwait(false);
                 break;
 
             case AuthenticationRequestType.MD5Password:
+                ThrowIfNotAllowed(requiredAuthModes, RequireAuthMode.MD5);
                 await AuthenticateMD5(username, ((AuthenticationMD5PasswordMessage)msg).Salt, async, cancellationToken).ConfigureAwait(false);
                 break;
 
             case AuthenticationRequestType.SASL:
+                ThrowIfNotAllowed(requiredAuthModes, RequireAuthMode.ScramSHA256);
                 await AuthenticateSASL(((AuthenticationSASLMessage)msg).Mechanisms, username, async,
                     cancellationToken).ConfigureAwait(false);
                 break;
 
             case AuthenticationRequestType.GSS:
             case AuthenticationRequestType.SSPI:
-                await DataSource.IntegratedSecurityHandler.NegotiateAuthentication(async, this).ConfigureAwait(false);
+                ThrowIfNotAllowed(requiredAuthModes, msg.AuthRequestType == AuthenticationRequestType.GSS ? RequireAuthMode.GSS : RequireAuthMode.SSPI);
+                var isKerberos = msg.AuthRequestType == AuthenticationRequestType.GSS;
+                await DataSource.IntegratedSecurityHandler.NegotiateAuthentication(async, isKerberos, this, cancellationToken).ConfigureAwait(false);
                 return;
 
             case AuthenticationRequestType.GSSContinue:
@@ -51,6 +71,14 @@ partial class NpgsqlConnector
             default:
                 throw new NotSupportedException($"Authentication method not supported (Received: {msg.AuthRequestType})");
             }
+
+            authenticated = true;
+        }
+
+        static void ThrowIfNotAllowed(RequireAuthMode requiredAuthModes, RequireAuthMode requestedAuthMode)
+        {
+            if (!requiredAuthModes.HasFlag(requestedAuthMode))
+                throw new NpgsqlException($"\"{requestedAuthMode}\" authentication method is not allowed. Allowed methods: {requiredAuthModes}");
         }
     }
 
@@ -71,10 +99,10 @@ partial class NpgsqlConnector
     {
         // At the time of writing PostgreSQL only supports SCRAM-SHA-256 and SCRAM-SHA-256-PLUS
         var serverSupportsSha256 = mechanisms.Contains("SCRAM-SHA-256");
-        var clientSupportsSha256 = serverSupportsSha256 && Settings.ChannelBinding != ChannelBinding.Require;
+        var allowSha256 = serverSupportsSha256 && Settings.ChannelBinding != ChannelBinding.Require;
         var serverSupportsSha256Plus = mechanisms.Contains("SCRAM-SHA-256-PLUS");
-        var clientSupportsSha256Plus = serverSupportsSha256Plus && Settings.ChannelBinding != ChannelBinding.Disable;
-        if (!clientSupportsSha256 && !clientSupportsSha256Plus)
+        var allowSha256Plus = serverSupportsSha256Plus && Settings.ChannelBinding != ChannelBinding.Disable;
+        if (!allowSha256 && !allowSha256Plus)
         {
             if (serverSupportsSha256 && Settings.ChannelBinding == ChannelBinding.Require)
                 throw new NpgsqlException($"Couldn't connect because {nameof(ChannelBinding)} is set to {nameof(ChannelBinding.Require)} " +
@@ -92,10 +120,10 @@ partial class NpgsqlConnector
         var cbind = string.Empty;
         var successfulBind = false;
 
-        if (clientSupportsSha256Plus)
+        if (allowSha256Plus)
             DataSource.TransportSecurityHandler.AuthenticateSASLSha256Plus(this, ref mechanism, ref cbindFlag, ref cbind, ref successfulBind);
 
-        if (!successfulBind && serverSupportsSha256)
+        if (!successfulBind && allowSha256)
         {
             mechanism = "SCRAM-SHA-256";
             // We can get here if PostgreSQL supports only SCRAM-SHA-256 or there was an error while binding to SCRAM-SHA-256-PLUS
@@ -135,13 +163,7 @@ partial class NpgsqlConnector
         var saltedPassword = Hi(passwd.Normalize(NormalizationForm.FormKC), saltBytes, firstServerMsg.Iteration);
 
         var clientKey = HMAC(saltedPassword, "Client Key");
-        byte[] storedKey;
-#if NET7_0_OR_GREATER
-        storedKey = SHA256.HashData(clientKey);
-#else
-        using (var sha256 = SHA256.Create())
-            storedKey = sha256.ComputeHash(clientKey);
-#endif
+        var storedKey = SHA256.HashData(clientKey);
         var clientFirstMessageBare = $"n=*,r={clientNonce}";
         var serverFirstMessage = $"r={firstServerMsg.Nonce},s={firstServerMsg.Salt},i={firstServerMsg.Iteration}";
         var clientFinalMessageWithoutProof = $"c={cbind},r={firstServerMsg.Nonce}";
@@ -192,7 +214,7 @@ partial class NpgsqlConnector
         // try authenticate without channel binding even though both
         // the client and server supported it. The SCRAM exchange
         // checks for that, to prevent downgrade attacks.
-        if (!IsSecure)
+        if (!IsSslEncrypted)
             throw new NpgsqlException("Server offered SCRAM-SHA-256-PLUS authentication over a non-SSL connection");
 
         var sslStream = (SslStream)_stream;
@@ -202,53 +224,51 @@ partial class NpgsqlConnector
             return;
         }
 
+        // While SslStream.RemoteCertificate is X509Certificate2, it actually returns X509Certificate2
+        // But to be on the safe side we'll just create a new instance of it
         using var remoteCertificate = new X509Certificate2(sslStream.RemoteCertificate);
         // Checking for hashing algorithms
-        HashAlgorithm? hashAlgorithm = null;
         var algorithmName = remoteCertificate.SignatureAlgorithm.FriendlyName;
-        if (algorithmName is null)
+
+        HashAlgorithm? hashAlgorithm = algorithmName switch
         {
-            ConnectionLogger.LogWarning("Signature algorithm was null, falling back to SCRAM-SHA-256");
-        }
-        else if (algorithmName.StartsWith("sha1", StringComparison.OrdinalIgnoreCase) ||
-                 algorithmName.StartsWith("md5", StringComparison.OrdinalIgnoreCase) ||
-                 algorithmName.StartsWith("sha256", StringComparison.OrdinalIgnoreCase))
-        {
-            hashAlgorithm = SHA256.Create();
-        }
-        else if (algorithmName.StartsWith("sha384", StringComparison.OrdinalIgnoreCase))
-        {
-            hashAlgorithm = SHA384.Create();
-        }
-        else if (algorithmName.StartsWith("sha512", StringComparison.OrdinalIgnoreCase))
-        {
-            hashAlgorithm = SHA512.Create();
-        }
-        else
+            not null when algorithmName.StartsWith("sha1", StringComparison.OrdinalIgnoreCase) => SHA256.Create(),
+            not null when algorithmName.StartsWith("md5", StringComparison.OrdinalIgnoreCase) => SHA256.Create(),
+            not null when algorithmName.StartsWith("sha256", StringComparison.OrdinalIgnoreCase) => SHA256.Create(),
+            not null when algorithmName.StartsWith("sha384", StringComparison.OrdinalIgnoreCase) => SHA384.Create(),
+            not null when algorithmName.StartsWith("sha512", StringComparison.OrdinalIgnoreCase) => SHA512.Create(),
+            not null when algorithmName.StartsWith("sha3-256", StringComparison.OrdinalIgnoreCase) => SHA3_256.Create(),
+            not null when algorithmName.StartsWith("sha3-384", StringComparison.OrdinalIgnoreCase) => SHA3_384.Create(),
+            not null when algorithmName.StartsWith("sha3-512", StringComparison.OrdinalIgnoreCase) => SHA3_512.Create(),
+
+            _ => null
+        };
+
+        if (hashAlgorithm is null)
         {
             ConnectionLogger.LogWarning(
-                $"Support for signature algorithm {algorithmName} is not yet implemented, falling back to SCRAM-SHA-256");
+                algorithmName is null
+                    ? "Signature algorithm was null, falling back to SCRAM-SHA-256"
+                    : $"Support for signature algorithm {algorithmName} is not yet implemented, falling back to SCRAM-SHA-256");
+            return;
         }
 
-        if (hashAlgorithm != null)
-        {
-            using var _ = hashAlgorithm;
+        using var _ = hashAlgorithm;
 
-            // RFC 5929
-            mechanism = "SCRAM-SHA-256-PLUS";
-            // PostgreSQL only supports tls-server-end-point binding
-            cbindFlag = "p=tls-server-end-point";
-            // SCRAM-SHA-256-PLUS depends on using ssl stream, so it's fine
-            var cbindFlagBytes = Encoding.UTF8.GetBytes($"{cbindFlag},,");
+        // RFC 5929
+        mechanism = "SCRAM-SHA-256-PLUS";
+        // PostgreSQL only supports tls-server-end-point binding
+        cbindFlag = "p=tls-server-end-point";
+        // SCRAM-SHA-256-PLUS depends on using ssl stream, so it's fine
+        var cbindFlagBytes = Encoding.UTF8.GetBytes($"{cbindFlag},,");
 
-            var certificateHash = hashAlgorithm.ComputeHash(remoteCertificate.GetRawCertData());
-            var cbindBytes = new byte[cbindFlagBytes.Length + certificateHash.Length];
-            cbindFlagBytes.CopyTo(cbindBytes, 0);
-            certificateHash.CopyTo(cbindBytes, cbindFlagBytes.Length);
-            cbind = Convert.ToBase64String(cbindBytes);
-            successfulBind = true;
-            IsScramPlus = true;
-        }
+        var certificateHash = hashAlgorithm.ComputeHash(remoteCertificate.GetRawCertData());
+        var cbindBytes = new byte[cbindFlagBytes.Length + certificateHash.Length];
+        cbindFlagBytes.CopyTo(cbindBytes, 0);
+        certificateHash.CopyTo(cbindBytes, cbindFlagBytes.Length);
+        cbind = Convert.ToBase64String(cbindBytes);
+        successfulBind = true;
+        IsScramPlus = true;
     }
 
     static byte[] Hi(string str, byte[] salt, int count)
@@ -261,17 +281,7 @@ partial class NpgsqlConnector
         return buffer1;
     }
 
-    static byte[] HMAC(byte[] key, string data)
-    {
-        var dataBytes = Encoding.UTF8.GetBytes(data);
-#if NET7_0_OR_GREATER
-        return HMACSHA256.HashData(key, dataBytes);
-#else
-        using var ih = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
-        ih.AppendData(dataBytes);
-        return ih.GetHashAndReset();
-#endif
-    }
+    static byte[] HMAC(byte[] key, string data) => HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(data));
 
     async Task AuthenticateMD5(string username, byte[] salt, bool async, CancellationToken cancellationToken = default)
     {
@@ -280,9 +290,6 @@ partial class NpgsqlConnector
             throw new NpgsqlException("No password has been provided but the backend requires one (in MD5)");
 
         byte[] result;
-#if !NET7_0_OR_GREATER
-        using (var md5 = MD5.Create())
-#endif
         {
             // First phase
             var passwordBytes = NpgsqlWriteBuffer.UTF8Encoding.GetBytes(passwd);
@@ -292,11 +299,7 @@ partial class NpgsqlConnector
             usernameBytes.CopyTo(cryptBuf, passwordBytes.Length);
 
             var sb = new StringBuilder();
-#if NET7_0_OR_GREATER
             var hashResult = MD5.HashData(cryptBuf);
-#else
-            var hashResult = md5.ComputeHash(cryptBuf);
-#endif
             foreach (var b in hashResult)
                 sb.Append(b.ToString("x2"));
 
@@ -311,11 +314,7 @@ partial class NpgsqlConnector
             prehashbytes.CopyTo(cryptBuf, 0);
 
             sb = new StringBuilder("md5");
-#if NET7_0_OR_GREATER
             hashResult = MD5.HashData(cryptBuf);
-#else
-            hashResult = md5.ComputeHash(cryptBuf);
-#endif
             foreach (var b in hashResult)
                 sb.Append(b.ToString("x2"));
 
@@ -329,19 +328,40 @@ partial class NpgsqlConnector
         await Flush(async, cancellationToken).ConfigureAwait(false);
     }
 
-#if NET7_0_OR_GREATER
-    internal async Task AuthenticateGSS(bool async)
+    internal async ValueTask AuthenticateGSS(bool async, bool isKerberos, CancellationToken cancellationToken)
     {
         var targetName = $"{KerberosServiceName}/{Host}";
+        // See https://github.com/postgres/postgres/blob/a0dd0702e464f206b08c99a74cb58809c51aafa5/src/interfaces/libpq/fe-auth.c#L111-L123
+        // We do not support delegation (TokenImpersonationLevel.Delegation) for now (#6540)
+        var clientOptions = new NegotiateAuthenticationClientOptions
+        {
+            TargetName = targetName,
+            // For kerberos, libpq requires mutual authentication
+            // If it's not kerberos, then it's sspi, and with it windows might decide to use NTLM, which doesn't support mutual auth
+            // libpq also doesn't require it for sspi so disable it
+            RequireMutualAuthentication = isKerberos
+        };
+        // If postgres requests GSS, we explicitly ask for Kerberos
+        // Instead of relying on SSPI on windows to pick the correct protocol (Kerberos instead of NTLM)
+        // Otherwise, leave Negotiate to allow SSPI to pick whatever it thinks is correct
+        // This behavior differs from libpq, which prefers SSPI to pick the protocol
+        // But mimics PGJDBC
+        // On UNIX only Kerberos is supported, so no need to differentiate between OSes
+        // TODO: PGJBC has a parameter to force SSPI. Not sure we need something like this.
+        if (isKerberos)
+            clientOptions.Package = "Kerberos";
 
-        var clientOptions = new NegotiateAuthenticationClientOptions { TargetName = targetName };
         NegotiateOptionsCallback?.Invoke(clientOptions);
 
         using var authContext = new NegotiateAuthentication(clientOptions);
         var data = authContext.GetOutgoingBlob(ReadOnlySpan<byte>.Empty, out var statusCode)!;
-        Debug.Assert(statusCode == NegotiateAuthenticationStatusCode.ContinueNeeded);
-        await WritePassword(data, 0, data.Length, async, UserCancellationToken).ConfigureAwait(false);
-        await Flush(async, UserCancellationToken).ConfigureAwait(false);
+        if (statusCode is not NegotiateAuthenticationStatusCode.Completed and not NegotiateAuthenticationStatusCode.ContinueNeeded)
+        {
+            // Unable to retrieve credentials or some other issue
+            throw new NpgsqlException($"Unable to authenticate with GSS: received {statusCode} instead of the expected ContinueNeeded or Completed");
+        }
+        await WritePassword(data, 0, data.Length, async, cancellationToken).ConfigureAwait(false);
+        await Flush(async, cancellationToken).ConfigureAwait(false);
         while (true)
         {
             var response = ExpectAny<AuthenticationRequestMessage>(await ReadMessage(async).ConfigureAwait(false), this);
@@ -349,18 +369,17 @@ partial class NpgsqlConnector
                 break;
             if (response is not AuthenticationGSSContinueMessage gssMsg)
                 throw new NpgsqlException($"Received unexpected authentication request message {response.AuthRequestType}");
-            data = authContext.GetOutgoingBlob(gssMsg.AuthenticationData.AsSpan(), out statusCode)!;
+            data = authContext.GetOutgoingBlob(gssMsg.AuthenticationData.AsSpan(), out statusCode);
             if (statusCode is not NegotiateAuthenticationStatusCode.Completed and not NegotiateAuthenticationStatusCode.ContinueNeeded)
                 throw new NpgsqlException($"Error while authenticating GSS/SSPI: {statusCode}");
             // We might get NegotiateAuthenticationStatusCode.Completed but the data will not be null
             // This can happen if it's the first cycle, in which case we have to send that data to complete handshake (#4888)
             if (data is null)
                 continue;
-            await WritePassword(data, 0, data.Length, async, UserCancellationToken).ConfigureAwait(false);
-            await Flush(async, UserCancellationToken).ConfigureAwait(false);
+            await WritePassword(data, 0, data.Length, async, cancellationToken).ConfigureAwait(false);
+            await Flush(async, cancellationToken).ConfigureAwait(false);
         }
     }
-#endif
 
     async ValueTask<string?> GetPassword(string username, bool async, CancellationToken cancellationToken = default)
     {

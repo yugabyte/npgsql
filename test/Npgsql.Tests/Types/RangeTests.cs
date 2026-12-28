@@ -1,8 +1,7 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Data;
 using System.Globalization;
-using System.Linq;
 using System.Threading.Tasks;
 using YBNpgsql.Properties;
 using YBNpgsql.Util;
@@ -12,50 +11,50 @@ using static YBNpgsql.Tests.TestUtil;
 
 namespace YBNpgsql.Tests.Types;
 
-class RangeTests : MultiplexingTestBase
+class RangeTests : TestBase
 {
     static readonly TestCaseData[] RangeTestCases =
     [
-        new TestCaseData(new NpgsqlRange<int>(1, true, 10, false), "[1,10)", "int4range", NpgsqlDbType.IntegerRange)
+        new TestCaseData(new NpgsqlRange<int>(1, true, 10, false), "[1,10)", "int4range")
             .SetName("IntegerRange"),
-        new TestCaseData(new NpgsqlRange<long>(1, true, 10, false), "[1,10)", "int8range", NpgsqlDbType.BigIntRange)
+        new TestCaseData(new NpgsqlRange<long>(1, true, 10, false), "[1,10)", "int8range")
             .SetName("BigIntRange"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, false), "[1,10)", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, false), "[1,10)", "numrange")
             .SetName("NumericRange"),
         new TestCaseData(new NpgsqlRange<DateTime>(
                     new DateTime(2020, 1, 1, 12, 0, 0), true,
                     new DateTime(2020, 1, 3, 13, 0, 0), false),
-                """["2020-01-01 12:00:00","2020-01-03 13:00:00")""", "tsrange", NpgsqlDbType.TimestampRange)
+                """["2020-01-01 12:00:00","2020-01-03 13:00:00")""", "tsrange")
             .SetName("TimestampRange"),
         // Note that the below text representations are local (according to TimeZone, which is set to Europe/Berlin in this test class),
         // because that's how PG does timestamptz *text* representation.
         new TestCaseData(new NpgsqlRange<DateTime>(
                     new DateTime(2020, 1, 1, 12, 0, 0, DateTimeKind.Utc), true,
                     new DateTime(2020, 1, 3, 13, 0, 0, DateTimeKind.Utc), false),
-                """["2020-01-01 13:00:00+01","2020-01-03 14:00:00+01")""", "tstzrange", NpgsqlDbType.TimestampTzRange)
+                """["2020-01-01 13:00:00+01","2020-01-03 14:00:00+01")""", "tstzrange")
             .SetName("TimestampTzRange"),
 
         // Note that numrange is a non-discrete range, and therefore doesn't undergo normalization to inclusive/exclusive in PG
-        new TestCaseData(NpgsqlRange<decimal>.Empty, "empty", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(NpgsqlRange<decimal>.Empty, "empty", "numrange")
             .SetName("EmptyRange"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, true), "[1,10]", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, true), "[1,10]", "numrange")
             .SetName("Inclusive"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, false, 10, false), "(1,10)", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, false, 10, false), "(1,10)", "numrange")
             .SetName("Exclusive"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, false), "[1,10)", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, true, 10, false), "[1,10)", "numrange")
             .SetName("InclusiveExclusive"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, false, 10, true), "(1,10]", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, false, 10, true), "(1,10]", "numrange")
             .SetName("ExclusiveInclusive"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, false, true, 10, false, false), "(,10)", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, false, true, 10, false, false), "(,10)", "numrange")
             .SetName("InfiniteLowerBound"),
-        new TestCaseData(new NpgsqlRange<decimal>(1, true, false, 10, false, true), "[1,)", "numrange", NpgsqlDbType.NumericRange)
+        new TestCaseData(new NpgsqlRange<decimal>(1, true, false, 10, false, true), "[1,)", "numrange")
             .SetName("InfiniteUpperBound")
     ];
 
     // See more test cases in DateTimeTests
     [Test, TestCaseSource(nameof(RangeTestCases))]
-    public Task Range<T>(T range, string sqlLiteral, string pgTypeName, NpgsqlDbType? npgsqlDbType)
-        => AssertType(range, sqlLiteral, pgTypeName, npgsqlDbType,
+    public Task Range<T>(T range, string sqlLiteral, string dataTypeName)
+        => AssertType(range, sqlLiteral, dataTypeName,
             // NpgsqlRange<T>[] is mapped to multirange by default, not array, so the built-in AssertType testing for arrays fails
             // (see below)
             skipArrayCheck: true);
@@ -63,8 +62,8 @@ class RangeTests : MultiplexingTestBase
     // This re-executes the same scenario as above, but with isDefaultForWriting: false and without skipArrayCheck: true.
     // This tests coverage of range arrays (as opposed to multiranges).
     [Test, TestCaseSource(nameof(RangeTestCases))]
-    public Task Range_array<T>(T range, string sqlLiteral, string pgTypeName, NpgsqlDbType? npgsqlDbType)
-        => AssertType(range, sqlLiteral, pgTypeName, npgsqlDbType, isDefaultForWriting: false);
+    public Task Range_array<T>(T range, string sqlLiteral, string dataTypeName)
+        => AssertType(range, sqlLiteral, dataTypeName, dataTypeInference: DataTypeInference.Mismatch);
 
     [Test]
     public void Equality_finite()
@@ -73,23 +72,23 @@ class RangeTests : MultiplexingTestBase
 
         //different bounds
         var r2 = new NpgsqlRange<int>(1, true, false, 2, false, false);
-        Assert.IsFalse(r1 == r2);
+        Assert.That(r1 == r2, Is.False);
 
         //lower bound is not inclusive
         var r3 = new NpgsqlRange<int>(0, false, false, 1, false, false);
-        Assert.IsFalse(r1 == r3);
+        Assert.That(r1 == r3, Is.False);
 
         //upper bound is inclusive
         var r4 = new NpgsqlRange<int>(0, true, false, 1, true, false);
-        Assert.IsFalse(r1 == r4);
+        Assert.That(r1 == r4, Is.False);
 
         var r5 = new NpgsqlRange<int>(0, true, false, 1, false, false);
-        Assert.IsTrue(r1 == r5);
+        Assert.That(r1 == r5);
 
         //check some other combinations while we are here
-        Assert.IsFalse(r2 == r3);
-        Assert.IsFalse(r2 == r4);
-        Assert.IsFalse(r3 == r4);
+        Assert.That(r2 == r3, Is.False);
+        Assert.That(r2 == r4, Is.False);
+        Assert.That(r3 == r4, Is.False);
     }
 
     [Test]
@@ -99,20 +98,20 @@ class RangeTests : MultiplexingTestBase
 
         //different upper bound (lower bound shouldn't matter since it is infinite)
         var r2 = new NpgsqlRange<int>(1, false, true, 2, false, false);
-        Assert.IsFalse(r1 == r2);
+        Assert.That(r1 == r2, Is.False);
 
         //upper bound is inclusive
         var r3 = new NpgsqlRange<int>(0, false, true, 1, true, false);
-        Assert.IsFalse(r1 == r3);
+        Assert.That(r1 == r3, Is.False);
 
         //value of lower bound shouldn't matter since it is infinite
         var r4 = new NpgsqlRange<int>(10, false, true, 1, false, false);
-        Assert.IsTrue(r1 == r4);
+        Assert.That(r1 == r4);
 
         //check some other combinations while we are here
-        Assert.IsFalse(r2 == r3);
-        Assert.IsFalse(r2 == r4);
-        Assert.IsFalse(r3 == r4);
+        Assert.That(r2 == r3, Is.False);
+        Assert.That(r2 == r4, Is.False);
+        Assert.That(r3 == r4, Is.False);
     }
 
     [Test]
@@ -122,12 +121,12 @@ class RangeTests : MultiplexingTestBase
         NpgsqlRange<int> b = NpgsqlRange<int>.Empty;
         NpgsqlRange<int> c = NpgsqlRange<int>.Parse("(,)");
 
-        Assert.IsFalse(a.Equals(b));
-        Assert.IsFalse(a.Equals(c));
-        Assert.IsFalse(b.Equals(c));
-        Assert.AreNotEqual(a.GetHashCode(), b.GetHashCode());
-        Assert.AreNotEqual(a.GetHashCode(), c.GetHashCode());
-        Assert.AreNotEqual(b.GetHashCode(), c.GetHashCode());
+        Assert.That(a.Equals(b), Is.False);
+        Assert.That(a.Equals(c), Is.False);
+        Assert.That(b.Equals(c), Is.False);
+        Assert.That(b.GetHashCode(), Is.Not.EqualTo(a.GetHashCode()));
+        Assert.That(c.GetHashCode(), Is.Not.EqualTo(a.GetHashCode()));
+        Assert.That(c.GetHashCode(), Is.Not.EqualTo(b.GetHashCode()));
     }
 
     [Test]
@@ -137,12 +136,12 @@ class RangeTests : MultiplexingTestBase
         NpgsqlRange<string> b = NpgsqlRange<string>.Empty;
         NpgsqlRange<string> c = NpgsqlRange<string>.Parse("(,)");
 
-        Assert.IsFalse(a.Equals(b));
-        Assert.IsFalse(a.Equals(c));
-        Assert.IsFalse(b.Equals(c));
-        Assert.AreNotEqual(a.GetHashCode(), b.GetHashCode());
-        Assert.AreNotEqual(a.GetHashCode(), c.GetHashCode());
-        Assert.AreNotEqual(b.GetHashCode(), c.GetHashCode());
+        Assert.That(a.Equals(b), Is.False);
+        Assert.That(a.Equals(c), Is.False);
+        Assert.That(b.Equals(c), Is.False);
+        Assert.That(b.GetHashCode(), Is.Not.EqualTo(a.GetHashCode()));
+        Assert.That(c.GetHashCode(), Is.Not.EqualTo(a.GetHashCode()));
+        Assert.That(c.GetHashCode(), Is.Not.EqualTo(b.GetHashCode()));
     }
 
     [Test]
@@ -165,7 +164,6 @@ class RangeTests : MultiplexingTestBase
     }
 
     [Test]
-    [NonParallelizable]
     public async Task Unmapped_range_with_mapped_subtype()
     {
         await using var dataSource = CreateDataSource(b => b.EnableUnmappedTypes().ConnectionStringBuilder.MaxPoolSize = 1);
@@ -173,7 +171,6 @@ class RangeTests : MultiplexingTestBase
 
         var typeName = await GetTempTypeName(conn);
         await conn.ExecuteNonQueryAsync($"CREATE TYPE {typeName} AS RANGE(subtype=text)");
-        await Task.Yield(); // TODO: fix multiplexing deadlock bug
         conn.ReloadTypes();
         Assert.That(await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1));
 
@@ -199,7 +196,6 @@ class RangeTests : MultiplexingTestBase
         await using var connection = await DataSource.OpenConnectionAsync();
         var rangeType = await GetTempTypeName(connection);
         await connection.ExecuteNonQueryAsync($"CREATE TYPE {rangeType} AS RANGE(subtype=text)");
-        await Task.Yield(); // TODO: fix multiplexing deadlock bug
         await connection.ReloadTypesAsync();
 
         var errorMessage = string.Format(
@@ -208,15 +204,15 @@ class RangeTests : MultiplexingTestBase
             nameof(NpgsqlDataSourceBuilder));
 
         var exception = await AssertTypeUnsupportedWrite(new NpgsqlRange<string>("bar", "foo"), rangeType);
-        Assert.IsInstanceOf<NotSupportedException>(exception.InnerException);
+        Assert.That(exception.InnerException, Is.InstanceOf<NotSupportedException>());
         Assert.That(exception.InnerException!.Message, Is.EqualTo(errorMessage));
 
-        exception = await AssertTypeUnsupportedRead("""["bar","foo"]""", rangeType);
-        Assert.IsInstanceOf<NotSupportedException>(exception.InnerException);
+        exception = await AssertTypeUnsupportedRead<object>("""["bar","foo"]""", rangeType);
+        Assert.That(exception.InnerException, Is.InstanceOf<NotSupportedException>());
         Assert.That(exception.InnerException!.Message, Is.EqualTo(errorMessage));
 
         exception = await AssertTypeUnsupportedRead<NpgsqlRange<string>>("""["bar","foo"]""", rangeType);
-        Assert.IsInstanceOf<NotSupportedException>(exception.InnerException);
+        Assert.That(exception.InnerException, Is.InstanceOf<NotSupportedException>());
         Assert.That(exception.InnerException!.Message, Is.EqualTo(errorMessage));
     }
 
@@ -245,9 +241,7 @@ class RangeTests : MultiplexingTestBase
             },
             """{"[3,4)","[5,6)"}""",
             "int4range[]",
-            NpgsqlDbType.IntegerRange | NpgsqlDbType.Array,
-            isDefaultForWriting: !supportsMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            dataTypeInference: supportsMultirange ? DataTypeInference.Mismatch : DataTypeInference.Match);
     }
 
     [Test]
@@ -274,7 +268,7 @@ class RangeTests : MultiplexingTestBase
 
         await AssertType(
             dataSource,
-            new NpgsqlRange<int>(1, true, 10, false), "[1,10)", "int4range", NpgsqlDbType.IntegerRange, skipArrayCheck: true);
+            new NpgsqlRange<int>(1, true, 10, false), "[1,10)", "int4range", skipArrayCheck: true);
     }
 
     protected override NpgsqlConnection OpenConnection()
@@ -288,7 +282,7 @@ class RangeTests : MultiplexingTestBase
     {
         var wellKnownText = input.ToString();
         var result = NpgsqlRange<DateTime>.Parse(wellKnownText);
-        Assert.AreEqual(input, result);
+        Assert.That(result, Is.EqualTo(input));
     }
 
     [Theory]
@@ -298,7 +292,7 @@ class RangeTests : MultiplexingTestBase
     public void Parse_empty(string value)
     {
         var result = NpgsqlRange<int>.Parse(value);
-        Assert.AreEqual(NpgsqlRange<int>.Empty, result);
+        Assert.That(result, Is.EqualTo(NpgsqlRange<int>.Empty));
     }
 
     [Theory]
@@ -310,7 +304,7 @@ class RangeTests : MultiplexingTestBase
     public void Roundtrip_int_ranges_through_ToString_and_Parse(string input)
     {
         var result = NpgsqlRange<int>.Parse(input);
-        Assert.AreEqual(input.Replace(" ", null), result.ToString());
+        Assert.That(result.ToString(), Is.EqualTo(input.Replace(" ", null)));
     }
 
     [Theory]
@@ -330,7 +324,7 @@ class RangeTests : MultiplexingTestBase
     public void Int_range_Parse_ToString_returns_normalized_representations(string input, string normalized)
     {
         var result = NpgsqlRange<int>.Parse(input);
-        Assert.AreEqual(normalized, result.ToString());
+        Assert.That(result.ToString(), Is.EqualTo(normalized));
     }
 
     [Theory]
@@ -350,7 +344,7 @@ class RangeTests : MultiplexingTestBase
     public void Nullable_int_range_Parse_ToString_returns_normalized_representations(string input, string normalized)
     {
         var result = NpgsqlRange<int?>.Parse(input);
-        Assert.AreEqual(normalized, result.ToString());
+        Assert.That(result.ToString(), Is.EqualTo(normalized));
     }
 
     [Theory]
@@ -361,7 +355,7 @@ class RangeTests : MultiplexingTestBase
     public void String_range_Parse_ToString_returns_normalized_representations(string input, string normalized)
     {
         var result = NpgsqlRange<string>.Parse(input);
-        Assert.AreEqual(normalized, result.ToString());
+        Assert.That(result.ToString(), Is.EqualTo(normalized));
     }
 
     [Theory]
@@ -369,7 +363,7 @@ class RangeTests : MultiplexingTestBase
     public void Roundtrip_string_ranges_through_ToString_and_Parse2(string input)
     {
         var result = NpgsqlRange<SimpleType>.Parse(input);
-        Assert.AreEqual(input, result.ToString());
+        Assert.That(result.ToString(), Is.EqualTo(input));
     }
 
     [Theory]
@@ -388,12 +382,12 @@ class RangeTests : MultiplexingTestBase
         var converter = TypeDescriptor.GetConverter(typeof(NpgsqlRange<int>));
 
         // Act
-        Assert.IsInstanceOf<NpgsqlRange<int>.RangeTypeConverter>(converter);
-        Assert.IsTrue(converter.CanConvertFrom(typeof(string)));
+        Assert.That(converter, Is.InstanceOf<NpgsqlRange<int>.RangeTypeConverter>());
+        Assert.That(converter.CanConvertFrom(typeof(string)));
         var result = converter.ConvertFromString("empty");
 
         // Assert
-        Assert.AreEqual(NpgsqlRange<int>.Empty, result);
+        Assert.That(result, Is.EqualTo(NpgsqlRange<int>.Empty));
     }
 
     #endregion
@@ -462,7 +456,7 @@ class RangeTests : MultiplexingTestBase
 
     protected override NpgsqlDataSource DataSource { get; }
 
-    public RangeTests(MultiplexingMode multiplexingMode) : base(multiplexingMode)
+    public RangeTests()
         => DataSource = CreateDataSource(builder =>
         {
             builder.ConnectionStringBuilder.Timezone = "Europe/Berlin";

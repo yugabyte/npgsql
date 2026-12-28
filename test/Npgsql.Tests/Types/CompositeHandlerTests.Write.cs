@@ -45,53 +45,59 @@ public partial class CompositeHandlerTests
 
     [Test]
     public Task Write_class_with_property()
-        => Write<ClassWithProperty>((reader, expected) => Assert.AreEqual(expected.Value, reader.GetString(0)));
+        => Write<ClassWithProperty>((reader, expected) => Assert.That(reader.GetString(0), Is.EqualTo(expected.Value)));
 
     [Test]
     public Task Write_class_with_field()
-        => Write<ClassWithField>((reader, expected) => Assert.AreEqual(expected.Value, reader.GetString(0)));
+        => Write<ClassWithField>((reader, expected) => Assert.That(reader.GetString(0), Is.EqualTo(expected.Value)));
 
     [Test]
     public Task Write_struct_with_property()
-        => Write<StructWithProperty>((reader, expected) => Assert.AreEqual(expected.Value, reader.GetString(0)));
+        => Write<StructWithProperty>((reader, expected) => Assert.That(reader.GetString(0), Is.EqualTo(expected.Value)));
 
     [Test]
     public Task Write_struct_with_field()
-        => Write<StructWithField>((reader, expected) => Assert.AreEqual(expected.Value, reader.GetString(0)));
+        => Write<StructWithField>((reader, expected) => Assert.That(reader.GetString(0), Is.EqualTo(expected.Value)));
 
     [Test]
     public Task Write_type_with_two_properties()
         => Write<TypeWithTwoProperties>((reader, expected) =>
         {
-            Assert.AreEqual(expected.IntValue, reader.GetInt32(0));
-            Assert.AreEqual(expected.StringValue, reader.GetString(1));
+            Assert.That(reader.GetInt32(0), Is.EqualTo(expected.IntValue));
+            Assert.That(reader.GetString(1), Is.EqualTo(expected.StringValue));
         });
 
     [Test]
     public Task Write_type_with_two_properties_inverted()
         => Write<TypeWithTwoPropertiesReversed>((reader, expected) =>
         {
-            Assert.AreEqual(expected.IntValue, reader.GetInt32(1));
-            Assert.AreEqual(expected.StringValue, reader.GetString(0));
+            Assert.That(reader.GetInt32(1), Is.EqualTo(expected.IntValue));
+            Assert.That(reader.GetString(0), Is.EqualTo(expected.StringValue));
         });
 
     [Test]
-    public void Write_type_with_private_property_throws()
-        => Assert.ThrowsAsync(
+    public async Task Write_type_with_private_property_throws()
+        => await Assert.ThrowsAsync(
             Is.TypeOf<InvalidCastException>().With.Property("InnerException").TypeOf<InvalidOperationException>(),
             async () => await Write(new TypeWithPrivateProperty()));
 
     [Test]
-    public void Write_type_with_private_getter_throws()
-        => Assert.ThrowsAsync<InvalidOperationException>(async () => await Write(new TypeWithPrivateGetter()));
+    public async Task Write_type_with_private_getter_throws()
+    {
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await Write(new TypeWithPrivateGetter()));
+        Assert.That(ex!.InnerException, Is.TypeOf<InvalidOperationException>());
+    }
 
     [Test]
     public Task Write_type_with_private_setter()
         => Write(new TypeWithPrivateSetter());
 
     [Test]
-    public void Write_type_without_getter_throws()
-        => Assert.ThrowsAsync<InvalidOperationException>(async () => await Write(new TypeWithoutGetter()));
+    public async Task Write_type_without_getter_throws()
+    {
+        var ex = await Assert.ThrowsAsync<InvalidCastException>(async () => await Write(new TypeWithoutGetter()));
+        Assert.That(ex!.InnerException, Is.TypeOf<InvalidOperationException>());
+    }
 
     [Test]
     public Task Write_type_without_setter() =>
@@ -110,20 +116,20 @@ public partial class CompositeHandlerTests
         => Write(new TypeWithMorePropertiesThanAttributes());
 
     [Test]
-    public void Write_type_with_less_properties_than_attributes_throws()
-        => Assert.ThrowsAsync(
+    public async Task Write_type_with_less_properties_than_attributes_throws()
+        => await Assert.ThrowsAsync(
             Is.TypeOf<InvalidCastException>().With.Property("InnerException").TypeOf<InvalidOperationException>(),
             async () => await Write(new TypeWithLessPropertiesThanAttributes()));
 
     [Test]
-    public void Write_type_with_less_parameters_than_attributes_throws()
-        => Assert.ThrowsAsync(
+    public async Task Write_type_with_less_parameters_than_attributes_throws()
+        => await Assert.ThrowsAsync(
             Is.TypeOf<InvalidCastException>().With.Property("InnerException").TypeOf<InvalidOperationException>(),
             async () => await Write(new TypeWithMoreParametersThanAttributes(TheAnswer, HelloSlonik)));
 
     [Test]
-    public void Write_type_with_more_parameters_than_attributes_throws()
-        => Assert.ThrowsAsync(
+    public async Task Write_type_with_more_parameters_than_attributes_throws()
+        => await Assert.ThrowsAsync(
             Is.TypeOf<InvalidCastException>().With.Property("InnerException").TypeOf<InvalidOperationException>(),
             async () => await Write(new TypeWithLessParametersThanAttributes(TheAnswer)));
 }

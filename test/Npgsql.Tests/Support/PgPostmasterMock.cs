@@ -16,6 +16,7 @@ class PgPostmasterMock : IAsyncDisposable
     const int WriteBufferSize = 8192;
     const int CancelRequestCode = 1234 << 16 | 5678;
     const int SslRequest = 80877103;
+    const int GssRequest = 80877104;
 
     static readonly Encoding Encoding = NpgsqlWriteBuffer.UTF8Encoding;
     static readonly Encoding RelaxedEncoding = NpgsqlWriteBuffer.RelaxedUTF8Encoding;
@@ -28,6 +29,8 @@ class PgPostmasterMock : IAsyncDisposable
 
     readonly bool _completeCancellationImmediately;
     readonly string? _startupErrorCode;
+    readonly bool _breakOnGssEncryptionRequest;
+    readonly string _serverVersion;
 
     ChannelWriter<Task<ServerOrCancellationRequest>> _pendingRequestsWriter { get; }
     ChannelReader<Task<ServerOrCancellationRequest>> _pendingRequestsReader { get; }
@@ -48,9 +51,12 @@ class PgPostmasterMock : IAsyncDisposable
         string? connectionString = null,
         bool completeCancellationImmediately = true,
         MockState state = MockState.MultipleHostsDisabled,
-        string? startupErrorCode = null)
+        string? startupErrorCode = null,
+        bool breakOnGssEncryptionRequest = false,
+        string serverVersion = PgServerMock.DefaultServerVersion)
     {
-        var mock = new PgPostmasterMock(connectionString, completeCancellationImmediately, state, startupErrorCode);
+        var mock = new PgPostmasterMock(
+            connectionString, completeCancellationImmediately, state, startupErrorCode, breakOnGssEncryptionRequest, serverVersion);
         mock.AcceptClients();
         return mock;
     }
@@ -59,7 +65,9 @@ class PgPostmasterMock : IAsyncDisposable
         string? connectionString = null,
         bool completeCancellationImmediately = true,
         MockState state = MockState.MultipleHostsDisabled,
-        string? startupErrorCode = null)
+        string? startupErrorCode = null,
+        bool breakOnGssEncryptionRequest = false,
+        string serverVersion = PgServerMock.DefaultServerVersion)
     {
         var pendingRequestsChannel = Channel.CreateUnbounded<Task<ServerOrCancellationRequest>>();
         _pendingRequestsReader = pendingRequestsChannel.Reader;
@@ -70,6 +78,8 @@ class PgPostmasterMock : IAsyncDisposable
         _completeCancellationImmediately = completeCancellationImmediately;
         State = state;
         _startupErrorCode = startupErrorCode;
+        _breakOnGssEncryptionRequest = breakOnGssEncryptionRequest;
+        _serverVersion = serverVersion;
 
         _socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         var endpoint = new IPEndPoint(IPAddress.Loopback, 0);
@@ -116,7 +126,7 @@ class PgPostmasterMock : IAsyncDisposable
                         // but we enqueue a Task which represents the Startup completing.
                         await _pendingRequestsWriter.WriteAsync(Task.Run(async () =>
                         {
-                            await server.Startup(State);
+                            await server.Startup(State, _serverVersion);
                             return serverOrCancellationRequest;
                         }));
                     }
@@ -148,6 +158,25 @@ class PgPostmasterMock : IAsyncDisposable
         await readBuffer.EnsureAsync(len - 4);
 
         var request = readBuffer.ReadInt32();
+        if (request == GssRequest)
+        {
+            if (_breakOnGssEncryptionRequest)
+            {
+                readBuffer.Dispose();
+                writeBuffer.Dispose();
+                await stream.DisposeAsync();
+                return default;
+            }
+
+            writeBuffer.WriteByte((byte)'N');
+            await writeBuffer.Flush(async: true);
+
+            await readBuffer.EnsureAsync(4);
+            len = readBuffer.ReadInt32();
+            await readBuffer.EnsureAsync(len - 4);
+            request = readBuffer.ReadInt32();
+        }
+
         if (request == SslRequest)
         {
             writeBuffer.WriteByte((byte)'N');
@@ -212,6 +241,8 @@ class PgPostmasterMock : IAsyncDisposable
             throw new InvalidOperationException("Expected cancellation request but got a server connection instead");
         return serverOrCancellationRequest.CancellationRequest;
     }
+
+    internal async ValueTask SkipNextConnection() => await _pendingRequestsReader.ReadAsync();
 
     public async ValueTask DisposeAsync()
     {

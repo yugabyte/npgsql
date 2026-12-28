@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics.CodeAnalysis;
@@ -19,7 +19,7 @@ public static class TestUtil
     /// test database.
     /// </summary>
     public const string DefaultConnectionString =
-        "Host=localhost;Username=npgsql_tests;Password=npgsql_tests;Database=npgsql_tests;Timeout=0;Command Timeout=0;SSL Mode=Disable;Multiplexing=False";
+        "Host=localhost;Username=npgsql_tests;Password=npgsql_tests;Database=npgsql_tests;Timeout=0;Command Timeout=0;SSL Mode=Disable";
 
     /// <summary>
     /// The connection string that will be used when opening the connection to the tests database.
@@ -100,9 +100,6 @@ public static class TestUtil
         }
     }
 
-    public static async Task<bool> IsPgPrerelease(NpgsqlConnection conn)
-        => ((string) (await conn.ExecuteScalarAsync("SELECT version()"))!).Contains("beta");
-
     public static void EnsureExtension(NpgsqlConnection conn, string extension, string? minVersion = null)
         => EnsureExtension(conn, extension, minVersion, async: false).GetAwaiter().GetResult();
 
@@ -168,21 +165,19 @@ public static class TestUtil
 
     public static async Task EnsurePostgis(NpgsqlConnection conn)
     {
-        var isPreRelease = await IsPgPrerelease(conn);
         try
         {
             await EnsureExtensionAsync(conn, "postgis");
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UndefinedFile)
+        catch (PostgresException)
         {
-            // PostGIS packages aren't available for PostgreSQL prereleases
-            if (isPreRelease)
+            if (Environment.GetEnvironmentVariable("NPGSQL_TEST_POSTGIS")?.ToLower(CultureInfo.InvariantCulture) is "1" or "true")
             {
-                Assert.Ignore($"PostGIS could not be installed, but PostgreSQL is prerelease ({conn.ServerVersion}), ignoring test suite.");
+                throw;
             }
             else
             {
-                throw;
+                Assert.Ignore($"PostGIS isn't installed, skipping tests");
             }
         }
     }
@@ -428,7 +423,7 @@ CREATE TABLE {tableName} ({columns});");
         (LogLevel Level, EventId Id, string Message, object? State, Exception? Exception) log,
         string key,
         T value)
-        => Assert.That(log.State, Contains.Item(new KeyValuePair<string, T>(key, value)));
+        => Assert.That(log.State as IEnumerable<KeyValuePair<string, object>>, Contains.Item(new KeyValuePair<string, T>(key, value)));
 
     internal static void AssertLoggingStateDoesNotContain(
         (LogLevel Level, EventId Id, string Message, object? State, Exception? Exception) log,

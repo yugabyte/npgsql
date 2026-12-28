@@ -5,9 +5,9 @@ namespace YBNpgsql.Internal.Converters.Internal;
 // Void is not a value so we read it as a null reference, not a DBNull.
 sealed class VoidConverter : PgBufferedConverter<object?>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-        => CanConvertBufferedDefault(DataFormat.Binary, out bufferRequirements); // Text is identical
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(0) };
 
-    protected override object? ReadCore(PgReader reader) => null;
-    protected override void WriteCore(PgWriter writer, object? value) => throw new NotSupportedException();
+    public override object? Read(PgReader reader) => null;
+    public override void Write(PgWriter writer, object? value) => throw new NotSupportedException();
 }

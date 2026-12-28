@@ -5,11 +5,8 @@ namespace YBNpgsql.Internal.Converters;
 
 sealed class PgLsnConverter : PgBufferedConverter<NpgsqlLogSequenceNumber>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(ulong));
-        return format is DataFormat.Binary;
-    }
-    protected override NpgsqlLogSequenceNumber ReadCore(PgReader reader) => new(reader.ReadUInt64());
-    protected override void WriteCore(PgWriter writer, NpgsqlLogSequenceNumber value) => writer.WriteUInt64((ulong)value);
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(ulong)) };
+    public override NpgsqlLogSequenceNumber Read(PgReader reader) => new(reader.ReadUInt64());
+    public override void Write(PgWriter writer, NpgsqlLogSequenceNumber value) => writer.WriteUInt64((ulong)value);
 }

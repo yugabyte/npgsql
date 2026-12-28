@@ -1,3 +1,1 @@
-﻿#nullable enable
-static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson<TMapper>(this TMapper mapper, YBNpgsql.GeoJSON.CrsMap! crsMap, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> TMapper
-static YBNpgsql.NpgsqlGeoJSONExtensions.UseGeoJson<TMapper>(this TMapper mapper, YBNpgsql.GeoJSONOptions options = YBNpgsql.GeoJSONOptions.None, bool geographyAsDefault = false) -> TMapper
+#nullable enable

@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Threading.Tasks;
 using YBNpgsqlTypes;
 using NUnit.Framework;
@@ -6,7 +6,7 @@ using static YBNpgsql.Tests.TestUtil;
 
 namespace YBNpgsql.Tests.Types;
 
-public class JsonPathTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class JsonPathTests : TestBase
 {
     static readonly object[] ReadWriteCases =
     [
@@ -22,8 +22,8 @@ public class JsonPathTests(MultiplexingMode multiplexingMode) : MultiplexingTest
         using var conn = await OpenConnectionAsync();
         MinimumPgVersion(conn, "12.0", "The jsonpath type was introduced in PostgreSQL 12");
         await AssertType(
-            jsonPath, jsonPath, "jsonpath", NpgsqlDbType.JsonPath, isDefaultForWriting: false, isNpgsqlDbTypeInferredFromClrType: false,
-            inferredDbType: DbType.Object);
+            jsonPath, jsonPath, "jsonpath", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Object, DbType.String));
     }
 
     [Test]
@@ -51,6 +51,6 @@ public class JsonPathTests(MultiplexingMode multiplexingMode) : MultiplexingTest
         using var cmd = new NpgsqlCommand($"SELECT 'Passed' WHERE @p::text = {query}::text", conn) { Parameters = { new NpgsqlParameter("p", NpgsqlDbType.JsonPath) { Value = expected } } };
         using var rdr = await cmd.ExecuteReaderAsync();
 
-        Assert.True(rdr.Read());
+        Assert.That(rdr.Read());
     }
 }

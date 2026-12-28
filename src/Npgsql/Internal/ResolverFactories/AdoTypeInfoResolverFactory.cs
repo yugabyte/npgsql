@@ -32,8 +32,19 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             var info = Mappings.Find(type, dataTypeName, options);
             if (info is null && dataTypeName is not null)
                 info = GetEnumTypeInfo(type, dataTypeName.GetValueOrDefault(), options);
+            if (info is null && type is not null && dataTypeName is not null)
+                info = GetStreamTypeInfo(type, dataTypeName.GetValueOrDefault(), options);
 
             return info;
+        }
+
+        static PgTypeInfo? GetStreamTypeInfo(Type type, DataTypeName dataTypeName, PgSerializerOptions options)
+        {
+            if (type != typeof(Stream))
+                return null;
+
+            var converter = new StreamConverter(supportsTextFormat: true);
+            return PgConcreteTypeInfo.Create(options, binary: converter, text: converter, dataTypeName, supportsWriting: false);
         }
 
         static PgTypeInfo? GetEnumTypeInfo(Type? type, DataTypeName dataTypeName, PgSerializerOptions options)
@@ -42,8 +53,8 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 || options.DatabaseInfo.GetPostgresType(dataTypeName) is not PostgresEnumType)
                 return null;
 
-            return new PgTypeInfo(options, new StringTextConverter(options.TextEncoding), dataTypeName,
-                unboxedType: type == typeof(object) ? typeof(string) : null);
+            var converter = TextConverter.CreateStringConverter();
+            return PgConcreteTypeInfo.Create(options, binary: converter, text: converter, dataTypeName, requestedType: type);
         }
 
         static TypeInfoMappingCollection AddMappings(TypeInfoMappingCollection mappings)
@@ -76,25 +87,53 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             // Text
             // Update PgSerializerOptions.IsWellKnownTextType(Type) after any changes to this list.
             mappings.AddType<string>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new StringTextConverter(options.TextEncoding), preferredFormat: DataFormat.Text), isDefault: true);
+                static (options, mapping, _) =>
+                {
+                    var converter = TextConverter.CreateStringConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text);
+                }, isDefault: true);
             mappings.AddStructType<char>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new CharTextConverter(options.TextEncoding), preferredFormat: DataFormat.Text));
+                static (options, mapping, _) =>
+                {
+                    var converter = new CharTextConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text);
+                });
             // Uses the bytea converters, as neither type has a header.
             mappings.AddType<byte[]>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new ArrayByteaConverter()),
+                static (options, mapping, _) =>
+                {
+                    var converter = new ArrayByteaConverter(supportsTextFormat: true);
+                    return mapping.CreateInfo(options, binary: converter, text: converter);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<ReadOnlyMemory<byte>>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new ReadOnlyMemoryByteaConverter()),
+                static (options, mapping, _) =>
+                {
+                    var converter = new ReadOnlyMemoryByteaConverter(supportsTextFormat: true);
+                    return mapping.CreateInfo(options, binary: converter, text: converter);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddType<Stream>(DataTypeNames.Text,
-                static (options, mapping, _) => new PgTypeInfo(options, new StreamByteaConverter(), new DataTypeName(mapping.DataTypeName), unboxedType: mapping.Type != typeof(Stream) ? mapping.Type : null),
+                static (options, mapping, _) =>
+                {
+                    var converter = new StreamConverter(supportsTextFormat: true);
+                    return PgConcreteTypeInfo.Create(options, binary: converter, text: converter, new DataTypeName(mapping.DataTypeName), requestedType: mapping.Type);
+                },
                 mapping => mapping with { MatchRequirement = MatchRequirement.DataTypeName, TypeMatchPredicate = type => typeof(Stream).IsAssignableFrom(type) });
             //Special mappings, these have no corresponding array mapping.
             mappings.AddType<TextReader>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new TextReaderTextConverter(options.TextEncoding), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var converter = new TextReaderTextConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<GetChars>(DataTypeNames.Text,
-                static (options, mapping, _) => mapping.CreateInfo(options, new GetCharsTextConverter(options.TextEncoding), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var converter = new GetCharsTextConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
 
             // Alternative text types
@@ -103,76 +142,155 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                         DataTypeNames.Xml, DataTypeNames.Name, DataTypeNames.RefCursor })
             {
                 mappings.AddType<string>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new StringTextConverter(options.TextEncoding), preferredFormat: DataFormat.Text), isDefault: true);
+                    static (options, mapping, _) =>
+                    {
+                        var converter = TextConverter.CreateStringConverter();
+                        return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text);
+                    }, isDefault: true);
                 mappings.AddStructType<char>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new CharTextConverter(options.TextEncoding), preferredFormat: DataFormat.Text));
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new CharTextConverter();
+                        return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text);
+                    });
                 // Uses the bytea converters, as neither type has a header.
                 mappings.AddType<byte[]>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new ArrayByteaConverter()),
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new ArrayByteaConverter(supportsTextFormat: true);
+                        return mapping.CreateInfo(options, binary: converter, text: converter);
+                    },
                     MatchRequirement.DataTypeName);
                 mappings.AddStructType<ReadOnlyMemory<byte>>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new ReadOnlyMemoryByteaConverter()),
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new ReadOnlyMemoryByteaConverter(supportsTextFormat: true);
+                        return mapping.CreateInfo(options, binary: converter, text: converter);
+                    },
                     MatchRequirement.DataTypeName);
                 mappings.AddType<Stream>(dataTypeName,
-                    static (options, mapping, _) => new PgTypeInfo(options, new StreamByteaConverter(), new DataTypeName(mapping.DataTypeName), unboxedType: mapping.Type != typeof(Stream) ? mapping.Type : null),
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new StreamConverter(supportsTextFormat: true);
+                        return PgConcreteTypeInfo.Create(options, binary: converter, text: converter, new DataTypeName(mapping.DataTypeName), requestedType: mapping.Type);
+                    },
                     mapping => mapping with { MatchRequirement = MatchRequirement.DataTypeName, TypeMatchPredicate = type => typeof(Stream).IsAssignableFrom(type) });
                 //Special mappings, these have no corresponding array mapping.
                 mappings.AddType<TextReader>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new TextReaderTextConverter(options.TextEncoding), supportsWriting: false, preferredFormat: DataFormat.Text),
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new TextReaderTextConverter();
+                        return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text, supportsWriting: false);
+                    },
                     MatchRequirement.DataTypeName);
                 mappings.AddStructType<GetChars>(dataTypeName,
-                    static (options, mapping, _) => mapping.CreateInfo(options, new GetCharsTextConverter(options.TextEncoding), supportsWriting: false, preferredFormat: DataFormat.Text),
+                    static (options, mapping, _) =>
+                    {
+                        var converter = new GetCharsTextConverter();
+                        return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text, supportsWriting: false);
+                    },
                     MatchRequirement.DataTypeName);
             }
 
             // Jsonb
             const byte jsonbVersion = 1;
             mappings.AddType<string>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<string>(jsonbVersion, new StringTextConverter(options.TextEncoding))), isDefault: true);
+                static (options, mapping, _) =>
+                {
+                    var text = TextConverter.CreateStringConverter();
+                    var binary = new VersionPrefixedTextConverter<string>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text);
+                }, isDefault: true);
             mappings.AddStructType<char>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<char>(jsonbVersion, new CharTextConverter(options.TextEncoding))));
+                static (options, mapping, _) =>
+                {
+                    var text = new CharTextConverter();
+                    var binary = new VersionPrefixedTextConverter<char>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text);
+                });
             mappings.AddType<byte[]>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<byte[]>(jsonbVersion, new ArrayByteaConverter())),
+                static (options, mapping, _) =>
+                {
+                    var text = new ArrayByteaConverter(supportsTextFormat: true);
+                    var binary = new VersionPrefixedTextConverter<byte[]>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<ReadOnlyMemory<byte>>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<ReadOnlyMemory<byte>>(jsonbVersion, new ReadOnlyMemoryByteaConverter())),
+                static (options, mapping, _) =>
+                {
+                    var text = new ReadOnlyMemoryByteaConverter(supportsTextFormat: true);
+                    var binary = new VersionPrefixedTextConverter<ReadOnlyMemory<byte>>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddType<Stream>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => new PgTypeInfo(options, new VersionPrefixedTextConverter<Stream>(jsonbVersion, new StreamByteaConverter()), new DataTypeName(mapping.DataTypeName), unboxedType: mapping.Type != typeof(Stream) ? mapping.Type : null),
+                static (options, mapping, _) =>
+                {
+                    var text = new StreamConverter(supportsTextFormat: true);
+                    var binary = new VersionPrefixedTextConverter<Stream>(jsonbVersion, text);
+                    return PgConcreteTypeInfo.Create(options, binary: binary, text: text, new DataTypeName(mapping.DataTypeName), requestedType: mapping.Type);
+                },
                 mapping => mapping with { MatchRequirement = MatchRequirement.DataTypeName, TypeMatchPredicate = type => typeof(Stream).IsAssignableFrom(type) });
             //Special mappings, these have no corresponding array mapping.
             mappings.AddType<TextReader>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<TextReader>(jsonbVersion, new TextReaderTextConverter(options.TextEncoding)), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var text = new TextReaderTextConverter();
+                    var binary = new VersionPrefixedTextConverter<TextReader>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<GetChars>(DataTypeNames.Jsonb,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<GetChars>(jsonbVersion, new GetCharsTextConverter(options.TextEncoding)), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var text = new GetCharsTextConverter();
+                    var binary = new VersionPrefixedTextConverter<GetChars>(jsonbVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
 
             // Jsonpath
             const byte jsonpathVersion = 1;
             mappings.AddType<string>(DataTypeNames.Jsonpath,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<string>(jsonpathVersion, new StringTextConverter(options.TextEncoding))), isDefault: true);
+                static (options, mapping, _) =>
+                {
+                    var text = TextConverter.CreateStringConverter();
+                    var binary = new VersionPrefixedTextConverter<string>(jsonpathVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text);
+                }, isDefault: true);
             //Special mappings, these have no corresponding array mapping.
             mappings.AddType<TextReader>(DataTypeNames.Jsonpath,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<TextReader>(jsonpathVersion, new TextReaderTextConverter(options.TextEncoding)), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var text = new TextReaderTextConverter();
+                    var binary = new VersionPrefixedTextConverter<TextReader>(jsonpathVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<GetChars>(DataTypeNames.Jsonpath,
-                static (options, mapping, _) => mapping.CreateInfo(options, new VersionPrefixedTextConverter<GetChars>(jsonpathVersion, new GetCharsTextConverter(options.TextEncoding)), supportsWriting: false, preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var text = new GetCharsTextConverter();
+                    var binary = new VersionPrefixedTextConverter<GetChars>(jsonpathVersion, text);
+                    return mapping.CreateInfo(options, binary: binary, text: text, preferredFormat: DataFormat.Text, supportsWriting: false);
+                },
                 MatchRequirement.DataTypeName);
 
             // Bytea
             mappings.AddType<byte[]>(DataTypeNames.Bytea,
-                static (options, mapping, _) => mapping.CreateInfo(options, new ArrayByteaConverter()), isDefault: true);
+                static (options, mapping, _) => mapping.CreateInfo(options, new ArrayByteaConverter(supportsTextFormat: false)), isDefault: true);
             mappings.AddStructType<ReadOnlyMemory<byte>>(DataTypeNames.Bytea,
-                static (options, mapping, _) => mapping.CreateInfo(options, new ReadOnlyMemoryByteaConverter()));
+                static (options, mapping, _) => mapping.CreateInfo(options, new ReadOnlyMemoryByteaConverter(supportsTextFormat: false)));
             mappings.AddType<Stream>(DataTypeNames.Bytea,
-                static (options, mapping, _) => new PgTypeInfo(options, new StreamByteaConverter(), new DataTypeName(mapping.DataTypeName), unboxedType: mapping.Type != typeof(Stream) ? mapping.Type : null),
+                // TODO handling bytea textually would require conversions to hex strings, so currently we don't support it.
+                static (options, mapping, _) => PgConcreteTypeInfo.Create(options, new StreamConverter(supportsTextFormat: false), new DataTypeName(mapping.DataTypeName), requestedType: mapping.Type),
                 mapping => mapping with { TypeMatchPredicate = type => typeof(Stream).IsAssignableFrom(type) });
 
             // Varbit
             mappings.AddType<object>(DataTypeNames.Varbit,
                 static (options, mapping, _) => mapping.CreateInfo(options,
-                    new PolymorphicBitStringConverterResolver(options.GetCanonicalTypeId(DataTypeNames.Varbit)), includeDataTypeName: true, supportsWriting: false));
+                    new PolymorphicBitStringTypeInfoProvider(options, options.GetCanonicalTypeId(DataTypeNames.Varbit)), includeDataTypeName: true));
             mappings.AddType<BitArray>(DataTypeNames.Varbit,
                 static (options, mapping, _) => mapping.CreateInfo(options, new BitArrayBitStringConverter()), isDefault: true);
             mappings.AddStructType<bool>(DataTypeNames.Varbit,
@@ -183,7 +301,7 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             // Bit
             mappings.AddType<object>(DataTypeNames.Bit,
                 static (options, mapping, _) => mapping.CreateInfo(options,
-                    new PolymorphicBitStringConverterResolver(options.GetCanonicalTypeId(DataTypeNames.Bit)), includeDataTypeName: true, supportsWriting: false));
+                    new PolymorphicBitStringTypeInfoProvider(options, options.GetCanonicalTypeId(DataTypeNames.Bit)), includeDataTypeName: true));
             mappings.AddType<BitArray>(DataTypeNames.Bit,
                 static (options, mapping, _) => mapping.CreateInfo(options, new BitArrayBitStringConverter()), isDefault: true);
             mappings.AddStructType<bool>(DataTypeNames.Bit,
@@ -200,10 +318,10 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverStructType<DateTime>(DataTypeNames.Timestamp,
+                mappings.AddProviderStructType<DateTime>(DataTypeNames.Timestamp,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateResolver(options, options.GetCanonicalTypeId(DataTypeNames.TimestampTz), options.GetCanonicalTypeId(DataTypeNames.Timestamp),
-                            options.EnableDateTimeInfinityConversions), requiresDataTypeName), isDefault: true);
+                        DateTimeTypeInfoProvider.CreateProvider(options, options.GetCanonicalTypeId(DataTypeNames.TimestampTz), options.GetCanonicalTypeId(DataTypeNames.Timestamp),
+                            options.EnableDateTimeInfinityConversions), requiresDataTypeName), pgTypeIdClassified: true, isDefault: true);
             }
             mappings.AddStructType<long>(DataTypeNames.Timestamp,
                 static (options, mapping, _) => mapping.CreateInfo(options, new Int8Converter<long>()));
@@ -219,10 +337,10 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverStructType<DateTime>(DataTypeNames.TimestampTz,
+                mappings.AddProviderStructType<DateTime>(DataTypeNames.TimestampTz,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateResolver(options, options.GetCanonicalTypeId(DataTypeNames.TimestampTz), options.GetCanonicalTypeId(DataTypeNames.Timestamp),
-                            options.EnableDateTimeInfinityConversions), requiresDataTypeName), isDefault: true);
+                        DateTimeTypeInfoProvider.CreateProvider(options, options.GetCanonicalTypeId(DataTypeNames.TimestampTz), options.GetCanonicalTypeId(DataTypeNames.Timestamp),
+                            options.EnableDateTimeInfinityConversions), requiresDataTypeName), pgTypeIdClassified: true, isDefault: true);
                 mappings.AddStructType<DateTimeOffset>(DataTypeNames.TimestampTz,
                     static (options, mapping, _) => mapping.CreateInfo(options, new DateTimeOffsetConverter(options.EnableDateTimeInfinityConversions)));
             }
@@ -230,14 +348,15 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 static (options, mapping, _) => mapping.CreateInfo(options, new Int8Converter<long>()));
 
             // Date
+            mappings.AddStructType<DateOnly>(DataTypeNames.Date,
+                static (options, mapping, _) =>
+                    mapping.CreateInfo(options, new DateOnlyDateConverter(options.EnableDateTimeInfinityConversions)), isDefault: true);
             mappings.AddStructType<DateTime>(DataTypeNames.Date,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, new DateTimeDateConverter(options.EnableDateTimeInfinityConversions)),
                 MatchRequirement.DataTypeName);
             mappings.AddStructType<int>(DataTypeNames.Date,
                 static (options, mapping, _) => mapping.CreateInfo(options, new Int4Converter<int>()));
-            mappings.AddStructType<DateOnly>(DataTypeNames.Date,
-                static (options, mapping, _) => mapping.CreateInfo(options, new DateOnlyDateConverter(options.EnableDateTimeInfinityConversions)));
 
             // Interval
             mappings.AddStructType<TimeSpan>(DataTypeNames.Interval,
@@ -246,12 +365,12 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 static (options, mapping, _) => mapping.CreateInfo(options, new NpgsqlIntervalConverter()));
 
             // Time
+            mappings.AddStructType<TimeOnly>(DataTypeNames.Time,
+                static (options, mapping, _) => mapping.CreateInfo(options, new TimeOnlyTimeConverter()), isDefault: true);
             mappings.AddStructType<TimeSpan>(DataTypeNames.Time,
-                static (options, mapping, _) => mapping.CreateInfo(options, new TimeSpanTimeConverter()), isDefault: true);
+                static (options, mapping, _) => mapping.CreateInfo(options, new TimeSpanTimeConverter()));
             mappings.AddStructType<long>(DataTypeNames.Time,
                 static (options, mapping, _) => mapping.CreateInfo(options, new Int8Converter<long>()));
-            mappings.AddStructType<TimeOnly>(DataTypeNames.Time,
-                static (options, mapping, _) => mapping.CreateInfo(options, new TimeOnlyTimeConverter()));
 
             // TimeTz
             mappings.AddStructType<DateTimeOffset>(DataTypeNames.TimeTz,
@@ -264,13 +383,17 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
 
             // Hstore
             mappings.AddType<Dictionary<string, string?>>("hstore",
-                static (options, mapping, _) => mapping.CreateInfo(options, new HstoreConverter<Dictionary<string, string?>>(options.TextEncoding)), isDefault: true);
+                static (options, mapping, _) => mapping.CreateInfo(options, new HstoreConverter<Dictionary<string, string?>>()), isDefault: true);
             mappings.AddType<IDictionary<string, string?>>("hstore",
-                static (options, mapping, _) => mapping.CreateInfo(options, new HstoreConverter<IDictionary<string, string?>>(options.TextEncoding)));
+                static (options, mapping, _) => mapping.CreateInfo(options, new HstoreConverter<IDictionary<string, string?>>()));
 
             // Unknown
             mappings.AddType<string>(DataTypeNames.Unknown,
-                static (options, mapping, _) => mapping.CreateInfo(options, new StringTextConverter(options.TextEncoding), preferredFormat: DataFormat.Text),
+                static (options, mapping, _) =>
+                {
+                    var converter = TextConverter.CreateStringConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter, preferredFormat: DataFormat.Text);
+                },
                 MatchRequirement.DataTypeName);
 
             // Void
@@ -279,7 +402,23 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 MatchRequirement.DataTypeName);
 
             // UInt internal types
-            foreach (var dataTypeName in new[] { DataTypeNames.Oid, DataTypeNames.Xid, DataTypeNames.Cid, DataTypeNames.RegType, DataTypeNames.RegConfig })
+            foreach (var dataTypeName in new[]
+                     {
+                         DataTypeNames.Oid,
+                         DataTypeNames.Xid,
+                         DataTypeNames.Cid,
+                         DataTypeNames.RegClass,
+                         DataTypeNames.RegCollation,
+                         DataTypeNames.RegConfig,
+                         DataTypeNames.RegDictionary,
+                         DataTypeNames.RegNamespace,
+                         DataTypeNames.RegOper,
+                         DataTypeNames.RegOperator,
+                         DataTypeNames.RegProc,
+                         DataTypeNames.RegProcedure,
+                         DataTypeNames.RegRole,
+                         DataTypeNames.RegType
+                     })
             {
                 mappings.AddStructType<uint>(dataTypeName,
                     static (options, mapping, _) => mapping.CreateInfo(options, new UInt32Converter()),
@@ -303,14 +442,14 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             mappings.AddType<uint[]>(
                 DataTypeNames.OidVector,
                 static (options, mapping, _) => mapping.CreateInfo(options,
-                    new ArrayBasedArrayConverter<uint[], uint>(new(new UInt32Converter(), new PgTypeId(DataTypeNames.Oid)), pgLowerBound: 0)),
+                    ArrayConverter<uint[]>.CreateArrayBased<uint>(PgConcreteTypeInfo.Create(options, new UInt32Converter(), new PgTypeId(DataTypeNames.Oid)), pgLowerBound: 0)),
                 MatchRequirement.DataTypeName);
 
             // Int2vector
             mappings.AddType<short[]>(
                 DataTypeNames.Int2Vector,
                 static (options, mapping, _) => mapping.CreateInfo(options,
-                    new ArrayBasedArrayConverter<short[], short>(new(new Int2Converter<short>(), new PgTypeId(DataTypeNames.Int2)), pgLowerBound: 0)),
+                    ArrayConverter<short[]>.CreateArrayBased<short>(PgConcreteTypeInfo.Create(options, new Int2Converter<short>(), new PgTypeId(DataTypeNames.Int2)), pgLowerBound: 0)),
                 MatchRequirement.DataTypeName);
 
             // Tid
@@ -402,13 +541,15 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
 
             // Varbit
             // Object mapping first.
-            mappings.AddPolymorphicResolverArrayType(DataTypeNames.Varbit, static options => resolution => resolution.Converter switch
+            mappings.AddPolymorphicProviderArrayType(DataTypeNames.Varbit, static options => concreteTypeInfo => concreteTypeInfo.GetConverter(DataFormat.Binary) switch
             {
                 BoolBitStringConverter => PgConverterFactory.CreatePolymorphicArrayConverter(
-                    () => new ArrayBasedArrayConverter<Array, bool>(resolution, typeof(Array)),
-                    () => new ArrayBasedArrayConverter<Array, bool?>(new(new NullableConverter<bool>(resolution.GetConverter<bool>()), resolution.PgTypeId), typeof(Array)),
+                    () => ArrayConverter<Array>.CreateArrayBased<bool>(concreteTypeInfo, typeof(Array)),
+                    () => ArrayConverter<Array>.CreateArrayBased<bool?>(PgConcreteTypeInfo.Create(options,
+                        new NullableConverter<bool>((PgConverter<bool>)concreteTypeInfo.GetConverter(DataFormat.Binary)),
+                        concreteTypeInfo.PgTypeId), typeof(Array)),
                     options),
-                BitArrayBitStringConverter => new ArrayBasedArrayConverter<Array, BitArray>(resolution, typeof(Array)),
+                BitArrayBitStringConverter => ArrayConverter<Array>.CreateArrayBased<BitArray>(concreteTypeInfo, typeof(Array)),
                 _ => throw new NotSupportedException()
             });
             mappings.AddArrayType<BitArray>(DataTypeNames.Varbit);
@@ -417,13 +558,15 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
 
             // Bit
             // Object mapping first.
-            mappings.AddPolymorphicResolverArrayType(DataTypeNames.Bit, static options => resolution => resolution.Converter switch
+            mappings.AddPolymorphicProviderArrayType(DataTypeNames.Bit, static options => concreteTypeInfo => concreteTypeInfo.GetConverter(DataFormat.Binary) switch
             {
                 BoolBitStringConverter => PgConverterFactory.CreatePolymorphicArrayConverter(
-                    () => new ArrayBasedArrayConverter<Array, bool>(resolution, typeof(Array)),
-                    () => new ArrayBasedArrayConverter<Array, bool?>(new(new NullableConverter<bool>(resolution.GetConverter<bool>()), resolution.PgTypeId), typeof(Array)),
+                    () => ArrayConverter<Array>.CreateArrayBased<bool>(concreteTypeInfo, typeof(Array)),
+                    () => ArrayConverter<Array>.CreateArrayBased<bool?>(PgConcreteTypeInfo.Create(options,
+                        new NullableConverter<bool>((PgConverter<bool>)concreteTypeInfo.GetConverter(DataFormat.Binary)),
+                        concreteTypeInfo.PgTypeId), typeof(Array)),
                     options),
-                BitArrayBitStringConverter => new ArrayBasedArrayConverter<Array, BitArray>(resolution, typeof(Array)),
+                BitArrayBitStringConverter => ArrayConverter<Array>.CreateArrayBased<BitArray>(concreteTypeInfo, typeof(Array)),
                 _ => throw new NotSupportedException()
             });
             mappings.AddArrayType<BitArray>(DataTypeNames.Bit);
@@ -434,21 +577,21 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             if (Statics.LegacyTimestampBehavior)
                 mappings.AddStructArrayType<DateTime>(DataTypeNames.Timestamp);
             else
-                mappings.AddResolverStructArrayType<DateTime>(DataTypeNames.Timestamp);
+                mappings.AddProviderStructArrayType<DateTime>(DataTypeNames.Timestamp);
             mappings.AddStructArrayType<long>(DataTypeNames.Timestamp);
 
             // TimestampTz
             if (Statics.LegacyTimestampBehavior)
                 mappings.AddStructArrayType<DateTime>(DataTypeNames.TimestampTz);
             else
-                mappings.AddResolverStructArrayType<DateTime>(DataTypeNames.TimestampTz);
+                mappings.AddProviderStructArrayType<DateTime>(DataTypeNames.TimestampTz);
             mappings.AddStructArrayType<DateTimeOffset>(DataTypeNames.TimestampTz);
             mappings.AddStructArrayType<long>(DataTypeNames.TimestampTz);
 
             // Date
+            mappings.AddStructArrayType<DateOnly>(DataTypeNames.Date);
             mappings.AddStructArrayType<DateTime>(DataTypeNames.Date);
             mappings.AddStructArrayType<int>(DataTypeNames.Date);
-            mappings.AddStructArrayType<DateOnly>(DataTypeNames.Date);
 
             // Interval
             mappings.AddStructArrayType<TimeSpan>(DataTypeNames.Interval);
@@ -469,7 +612,23 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
             mappings.AddArrayType<IDictionary<string, string?>>("hstore");
 
             // UInt internal types
-            foreach (var dataTypeName in new[] { DataTypeNames.Oid, DataTypeNames.Xid, DataTypeNames.Cid, DataTypeNames.RegType, (string)DataTypeNames.RegConfig })
+            foreach (var dataTypeName in new[]
+                     {
+                         DataTypeNames.Oid,
+                         DataTypeNames.Xid,
+                         DataTypeNames.Cid,
+                         DataTypeNames.RegClass,
+                         DataTypeNames.RegCollation,
+                         DataTypeNames.RegConfig,
+                         DataTypeNames.RegDictionary,
+                         DataTypeNames.RegNamespace,
+                         DataTypeNames.RegOper,
+                         DataTypeNames.RegOperator,
+                         DataTypeNames.RegProc,
+                         DataTypeNames.RegProcedure,
+                         DataTypeNames.RegRole,
+                         DataTypeNames.RegType
+                     })
             {
                 mappings.AddStructArrayType<uint>(dataTypeName);
             }
@@ -502,9 +661,9 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 return null;
 
             var mappings = new TypeInfoMappingCollection();
-            mappings.AddType<object>(pgElementType.DataTypeName,
-                (options, mapping, _) => mapping.CreateInfo(options, new ObjectConverter(options, elementId)), MatchRequirement.DataTypeName);
-            mappings.AddArrayType<object>(pgElementType.DataTypeName);
+            mappings.AddProviderType<object>(pgElementType.DataTypeName,
+                (options, mapping, includeDataTypeName) => mapping.CreateInfo(options, new LateBindingTypeInfoProvider(options, elementId), includeDataTypeName), MatchRequirement.DataTypeName);
+            mappings.AddProviderArrayType<object>(pgElementType.DataTypeName);
             return mappings.Find(type, dataTypeName, options);
         }
 
@@ -516,7 +675,11 @@ sealed partial class AdoTypeInfoResolverFactory : PgTypeInfoResolverFactory
 
             var mappings = new TypeInfoMappingCollection();
             mappings.AddType<string>(enumType.DataTypeName,
-                (options, mapping, _) => mapping.CreateInfo(options, new StringTextConverter(options.TextEncoding)), MatchRequirement.DataTypeName);
+                (options, mapping, _) =>
+                {
+                    var converter = TextConverter.CreateStringConverter();
+                    return mapping.CreateInfo(options, binary: converter, text: converter);
+                }, MatchRequirement.DataTypeName);
             mappings.AddArrayType<string>(enumType.DataTypeName);
             return mappings.Find(type, dataTypeName, options);
         }

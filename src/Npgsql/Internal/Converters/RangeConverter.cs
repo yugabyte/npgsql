@@ -9,15 +9,26 @@ namespace YBNpgsql.Internal.Converters;
 sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtype>>
 {
     readonly PgConverter<TSubtype> _subtypeConverter;
-    readonly BufferRequirements _subtypeRequirements;
+    // Null when the subtype's descriptor is not invariant — cached requirements would be stale across
+    // contexts, so resolution is deferred to per-operation entry via ResolveSubtypeRequirements with the
+    // runtime PgConversionContext supplied by the carrier (reader/writer/BindContext).
+    readonly BufferRequirements? _subtypeRequirements;
+    // Compositional boundary: outward BufferRequirements is always Streaming (inherited default), so the
+    // outward descriptor is always Invariant regardless of the subtype.
 
     public RangeConverter(PgConverter<TSubtype> subtypeConverter)
     {
-        if (!subtypeConverter.CanConvert(DataFormat.Binary, out var bufferRequirements))
-            throw new NotSupportedException("Range subtype converter has to support the binary format to be compatible.");
-        _subtypeRequirements = bufferRequirements;
         _subtypeConverter = subtypeConverter;
+        // Invariance is context-independent by contract; probing with Empty gives the same answer as any
+        // real context. We only keep the cached BufferRequirements when invariant.
+        var subtypeDescriptor = subtypeConverter.GetDescriptor(new() { ConversionContext = PgConversionContext.Empty });
+        if (subtypeDescriptor.IsInvariant)
+            _subtypeRequirements = subtypeDescriptor.BufferRequirements;
     }
+
+    BufferRequirements ResolveSubtypeRequirements(PgConversionContext context)
+        => _subtypeRequirements ?? _subtypeConverter.GetDescriptor(
+            new() { ConversionContext = context }).BufferRequirements;
 
     public override NpgsqlRange<TSubtype> Read(PgReader reader)
         => Read(async: false, reader, CancellationToken.None).GetAwaiter().GetResult();
@@ -38,6 +49,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
         var upperBound = default(TSubtype);
 
         var converter = _subtypeConverter;
+        var subtypeReqsRead = ResolveSubtypeRequirements(reader.ConversionContext).Read;
         if ((flags & RangeFlags.LowerBoundInfinite) == 0)
         {
             if (reader.ShouldBuffer(sizeof(int)))
@@ -47,7 +59,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
             // Note that we leave the CLR default for nulls
             if (length != -1)
             {
-                var scope = await reader.BeginNestedRead(async, length, _subtypeRequirements.Read, cancellationToken).ConfigureAwait(false);
+                var scope = await reader.BeginNestedRead(async, length, subtypeReqsRead, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     lowerBound = async
@@ -74,7 +86,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
             // Note that we leave the CLR default for nulls
             if (length != -1)
             {
-                var scope = await reader.BeginNestedRead(async, length, _subtypeRequirements.Read, cancellationToken).ConfigureAwait(false);
+                var scope = await reader.BeginNestedRead(async, length, subtypeReqsRead, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     upperBound = async
@@ -95,42 +107,45 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
         return new NpgsqlRange<TSubtype>(lowerBound, upperBound, flags);
     }
 
-    public override Size GetSize(SizeContext context, NpgsqlRange<TSubtype> value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, NpgsqlRange<TSubtype> value, ref object? writeState)
     {
         var totalSize = Size.Create(1);
         if (value.IsEmpty)
             return totalSize; // Just flags.
 
-        WriteState? state = null;
-        if (!value.LowerBoundInfinite)
+        // Lazy allocation: WriteState is only needed to carry per-bound payload sizes. Both-infinite or
+        // both-null ranges skip allocation entirely (Write defaults writeState?.*BoundSize ?? -1, which
+        // null-bound flag rewriting handles correctly). After each successful inner Bind we assign the
+        // wrapper to writeState so a subsequent inner Bind's throw is caught by the framework wrapper
+        // and disposed via WriteState.Dispose, which cascades to any populated bound's inner state.
+        var subtypeReqs = ResolveSubtypeRequirements(context.ConversionContext);
+        var subtypeContext = BindContext.CreateNested(context, subtypeReqs);
+        RangeWriteState? state = null;
+        if (!value.LowerBoundInfinite && !_subtypeConverter.IsDbNull(value.LowerBound!, null))
         {
-            totalSize = totalSize.Combine(sizeof(int));
-            var subTypeState = (object?)null;
-            if (_subtypeConverter.GetSizeOrDbNull(context.Format, _subtypeRequirements.Write, value.LowerBound, ref subTypeState) is { } size)
-            {
-                totalSize = totalSize.Combine(size);
-                (state ??= new WriteState()).LowerBoundSize = size;
-                state.LowerBoundWriteState = subTypeState;
-            }
-            else if (state is not null)
-                state.LowerBoundSize = -1;
+            object? subTypeState = null;
+            var size = _subtypeConverter.Bind(subtypeContext, value.LowerBound!, ref subTypeState);
+            state = new RangeWriteState { SubtypeRequirements = subtypeReqs };
+            writeState = state;
+            state.LowerBoundSize = size;
+            state.LowerBoundWriteState = subTypeState;
+            totalSize = totalSize.Combine(size.Combine(sizeof(int))); // Length + content.
         }
 
-        if (!value.UpperBoundInfinite)
+        if (!value.UpperBoundInfinite && !_subtypeConverter.IsDbNull(value.UpperBound!, null))
         {
-            totalSize = totalSize.Combine(sizeof(int));
-            var subTypeState = (object?)null;
-            if (_subtypeConverter.GetSizeOrDbNull(context.Format, _subtypeRequirements.Write, value.UpperBound, ref subTypeState) is { } size)
+            object? subTypeState = null;
+            var size = _subtypeConverter.Bind(subtypeContext, value.UpperBound!, ref subTypeState);
+            if (state is null)
             {
-                totalSize = totalSize.Combine(size);
-                (state ??= new WriteState()).UpperBoundSize = size;
-                state.UpperBoundWriteState = subTypeState;
+                state = new RangeWriteState { SubtypeRequirements = subtypeReqs };
+                writeState = state;
             }
-            else if (state is not null)
-                state.UpperBoundSize = -1;
+            state.UpperBoundSize = size;
+            state.UpperBoundWriteState = subTypeState;
+            totalSize = totalSize.Combine(size.Combine(sizeof(int))); // Length + content.
         }
 
-        writeState = state;
         return totalSize;
     }
 
@@ -142,7 +157,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
 
     async ValueTask Write(bool async, PgWriter writer, NpgsqlRange<TSubtype> value, CancellationToken cancellationToken)
     {
-        var writeState = writer.Current.WriteState as WriteState;
+        var writeState = writer.Current.WriteState as RangeWriteState;
         var lowerBoundSize = writeState?.LowerBoundSize ?? -1;
         var upperBoundSize = writeState?.UpperBoundSize ?? -1;
 
@@ -167,7 +182,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
 
         // Always need write state from this point.
         if (writeState is null)
-            throw new InvalidCastException($"Invalid write state, expected {typeof(WriteState).FullName}.");
+            throw new InvalidCastException($"Invalid write state, expected {typeof(RangeWriteState).FullName}.");
 
         if (!lowerBoundInfinite)
         {
@@ -179,7 +194,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
             if (writer.ShouldFlush(sizeof(int))) // Length
                 await writer.Flush(async, cancellationToken).ConfigureAwait(false);
             writer.WriteInt32(byteCount);
-            using var _ = await writer.BeginNestedWrite(async, _subtypeRequirements.Write, byteCount,
+            using var _ = await writer.BeginNestedWrite(async, writeState.SubtypeRequirements.Write, byteCount,
                 writeState.LowerBoundWriteState, cancellationToken).ConfigureAwait(false);
             if (async)
                 await _subtypeConverter.WriteAsync(writer, value.LowerBound!, cancellationToken).ConfigureAwait(false);
@@ -197,7 +212,7 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
             if (writer.ShouldFlush(sizeof(int))) // Length
                 await writer.Flush(async, cancellationToken).ConfigureAwait(false);
             writer.WriteInt32(byteCount);
-            using var _ = await writer.BeginNestedWrite(async, _subtypeRequirements.Write, byteCount,
+            using var _ = await writer.BeginNestedWrite(async, writeState.SubtypeRequirements.Write, byteCount,
                 writeState.UpperBoundWriteState, cancellationToken).ConfigureAwait(false);
             if (async)
                 await _subtypeConverter.WriteAsync(writer, value.UpperBound!, cancellationToken).ConfigureAwait(false);
@@ -206,11 +221,32 @@ sealed class RangeConverter<TSubtype> : PgStreamingConverter<NpgsqlRange<TSubtyp
         }
     }
 
-    sealed class WriteState
+}
+
+file sealed class RangeWriteState : IDisposable
+{
+    // Subtype BufferRequirements snapshot stamped by BindValue; Write reuses to keep per-bound size
+    // assumptions consistent across BindValue → Write regardless of subtype invariance.
+    internal required BufferRequirements SubtypeRequirements { get; init; }
+    // Default to -1 ("treat as infinite/null") so a partially populated WriteState — only one bound
+    // carrying real payload — leaves the unset bound's flag-rewriting in Write working correctly.
+    internal Size LowerBoundSize { get; set; } = -1;
+    internal object? LowerBoundWriteState { get; set; }
+    internal Size UpperBoundSize { get; set; } = -1;
+    internal object? UpperBoundWriteState { get; set; }
+    int _disposed;
+
+    public void Dispose()
     {
-        internal Size LowerBoundSize { get; set; }
-        internal object? LowerBoundWriteState { get; set; }
-        internal Size UpperBoundSize { get; set; }
-        internal object? UpperBoundWriteState { get; set; }
+        // Atomic idempotency guard — bound states may be pool-backed; cascading double-dispose
+        // corrupts downstream pools. Atomic catches concurrent disposal too.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            Debug.Assert(false, $"{nameof(RangeWriteState)} double-dispose detected — caller violated lifecycle contract.");
+            return;
+        }
+
+        (LowerBoundWriteState as IDisposable)?.Dispose();
+        (UpperBoundWriteState as IDisposable)?.Dispose();
     }
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Data.Common;
 using System.IO;
 using System.Net.Sockets;
@@ -46,6 +46,7 @@ public class NpgsqlException : DbException
         => InnerException is IOException or SocketException or TimeoutException or NpgsqlException { IsTransient: true };
 
     /// <inheritdoc cref="DbException.BatchCommand"/>
+    /// <remarks>This property is <c>null</c> unless <see cref="NpgsqlConnectionStringBuilder.IncludeFailedBatchedCommand"/> in connection string is set to <c>true</c>.</remarks>
     public new NpgsqlBatchCommand? BatchCommand { get; set; }
 
     /// <inheritdoc/>
@@ -58,9 +59,7 @@ public class NpgsqlException : DbException
     /// </summary>
     /// <param name="info">The SerializationInfo that holds the serialized object data about the exception being thrown.</param>
     /// <param name="context">The StreamingContext that contains contextual information about the source or destination.</param>
-#if NET8_0_OR_GREATER
     [Obsolete("This API supports obsolete formatter-based serialization. It should not be called or extended by application code.")]
-#endif
     protected internal NpgsqlException(SerializationInfo info, StreamingContext context) : base(info, context) {}
 
     #endregion

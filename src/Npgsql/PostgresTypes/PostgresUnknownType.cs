@@ -1,4 +1,6 @@
-﻿namespace YBNpgsql.PostgresTypes;
+using YBNpgsql.Internal.Postgres;
+
+namespace YBNpgsql.PostgresTypes;
 
 /// <summary>
 /// Represents a PostgreSQL data type that isn't known to Npgsql and cannot be handled.
@@ -10,5 +12,5 @@ public sealed class UnknownBackendType : PostgresType
     /// <summary>
     /// Constructs a the unknown backend type.
     /// </summary>
-    UnknownBackendType() : base("", "<unknown>", 0) { }
+    UnknownBackendType() : base(DataTypeName.Unspecified,0) { }
 }

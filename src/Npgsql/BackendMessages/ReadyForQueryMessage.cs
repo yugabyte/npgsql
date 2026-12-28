@@ -1,4 +1,4 @@
-﻿using YBNpgsql.Internal;
+using YBNpgsql.Internal;
 
 namespace YBNpgsql.BackendMessages;
 

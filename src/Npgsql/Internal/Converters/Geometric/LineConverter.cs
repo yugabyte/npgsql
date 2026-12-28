@@ -5,16 +5,13 @@ namespace YBNpgsql.Internal.Converters;
 
 sealed class LineConverter : PgBufferedConverter<NpgsqlLine>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 3);
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 3) };
 
-    protected override NpgsqlLine ReadCore(PgReader reader)
+    public override NpgsqlLine Read(PgReader reader)
         => new(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble());
 
-    protected override void WriteCore(PgWriter writer, NpgsqlLine value)
+    public override void Write(PgWriter writer, NpgsqlLine value)
     {
         writer.WriteDouble(value.A);
         writer.WriteDouble(value.B);

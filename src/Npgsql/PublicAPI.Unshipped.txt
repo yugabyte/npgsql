@@ -1,78 +1,61 @@
-﻿#nullable enable
-abstract YBNpgsql.NpgsqlDataSource.Clear() -> void
-YBNpgsql.NpgsqlConnection.CloneWithAsync(string! connectionString, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<YBNpgsql.NpgsqlConnection!>
-YBNpgsql.NpgsqlConnection.SslClientAuthenticationOptionsCallback.get -> System.Action<System.Net.Security.SslClientAuthenticationOptions!>?
-YBNpgsql.NpgsqlConnection.SslClientAuthenticationOptionsCallback.set -> void
-YBNpgsql.NpgsqlConnectionStringBuilder.SslNegotiation.get -> YBNpgsql.SslNegotiation
-YBNpgsql.NpgsqlConnectionStringBuilder.SslNegotiation.set -> void
-YBNpgsql.NpgsqlDataSourceBuilder.ConfigureTypeLoading(System.Action<YBNpgsql.NpgsqlTypeLoadingOptionsBuilder!>! configureAction) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.MapComposite(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.MapComposite<T>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.MapEnum(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.MapEnum<TEnum>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.ConfigureTracing(System.Action<YBNpgsql.NpgsqlTracingOptionsBuilder!>! configureAction) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.UseNegotiateOptionsCallback(System.Action<System.Net.Security.NegotiateAuthenticationClientOptions!>? negotiateOptionsCallback) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlDataSourceBuilder.UseSslClientAuthenticationOptionsCallback(System.Action<System.Net.Security.SslClientAuthenticationOptions!>? sslClientAuthenticationOptionsCallback) -> YBNpgsql.NpgsqlDataSourceBuilder!
-YBNpgsql.NpgsqlMetricsOptions
-YBNpgsql.NpgsqlMetricsOptions.NpgsqlMetricsOptions() -> void
-YBNpgsql.NpgsqlSlimDataSourceBuilder.ConfigureTracing(System.Action<YBNpgsql.NpgsqlTracingOptionsBuilder!>! configureAction) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.ConfigureTypeLoading(System.Action<YBNpgsql.NpgsqlTypeLoadingOptionsBuilder!>! configureAction) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.EnableGeometricTypes() -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.EnableJsonTypes() -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.EnableNetworkTypes() -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.MapComposite(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.MapComposite<T>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.MapEnum(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.MapEnum<TEnum>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.UseNegotiateOptionsCallback(System.Action<System.Net.Security.NegotiateAuthenticationClientOptions!>? negotiateOptionsCallback) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-YBNpgsql.NpgsqlSlimDataSourceBuilder.UseSslClientAuthenticationOptionsCallback(System.Action<System.Net.Security.SslClientAuthenticationOptions!>? sslClientAuthenticationOptionsCallback) -> YBNpgsql.NpgsqlSlimDataSourceBuilder!
-*REMOVED*YBNpgsql.NpgsqlTracingOptions
-*REMOVED*YBNpgsql.NpgsqlTracingOptions.NpgsqlTracingOptions() -> void
-YBNpgsql.NpgsqlTracingOptionsBuilder
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureBatchEnrichmentCallback(System.Action<System.Diagnostics.Activity!, YBNpgsql.NpgsqlBatch!>? batchEnrichmentCallback) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureBatchFilter(System.Func<YBNpgsql.NpgsqlBatch!, bool>? batchFilter) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureBatchSpanNameProvider(System.Func<YBNpgsql.NpgsqlBatch!, string?>? batchSpanNameProvider) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureCommandEnrichmentCallback(System.Action<System.Diagnostics.Activity!, YBNpgsql.NpgsqlCommand!>? commandEnrichmentCallback) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureCommandFilter(System.Func<YBNpgsql.NpgsqlCommand!, bool>? commandFilter) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.ConfigureCommandSpanNameProvider(System.Func<YBNpgsql.NpgsqlCommand!, string?>? commandSpanNameProvider) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTracingOptionsBuilder.EnableFirstResponseEvent(bool enable = true) -> YBNpgsql.NpgsqlTracingOptionsBuilder!
-YBNpgsql.NpgsqlTypeLoadingOptionsBuilder
-YBNpgsql.NpgsqlTypeLoadingOptionsBuilder.EnableTableCompositesLoading(bool enable = true) -> YBNpgsql.NpgsqlTypeLoadingOptionsBuilder!
-YBNpgsql.NpgsqlTypeLoadingOptionsBuilder.EnableTypeLoading(bool enable = true) -> YBNpgsql.NpgsqlTypeLoadingOptionsBuilder!
-YBNpgsql.NpgsqlTypeLoadingOptionsBuilder.SetTypeLoadingSchemas(params System.Collections.Generic.IEnumerable<string!>? schemas) -> YBNpgsql.NpgsqlTypeLoadingOptionsBuilder!
-YBNpgsql.Replication.PgOutput.ReplicationValue.GetFieldName() -> string!
-YBNpgsql.Replication.PgOutput.Messages.ParallelStreamAbortMessage
-YBNpgsql.Replication.PgOutput.Messages.ParallelStreamAbortMessage.AbortLsn.get -> YBNpgsqlTypes.NpgsqlLogSequenceNumber
-YBNpgsql.Replication.PgOutput.Messages.ParallelStreamAbortMessage.AbortTimestamp.get -> System.DateTime
-YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion.V1 = 1 -> YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion.V2 = 2 -> YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion.V3 = 3 -> YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion.V4 = 4 -> YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.PgOutputReplicationOptions(string! publicationName, YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion protocolVersion, bool? binary = null, YBNpgsql.Replication.PgOutput.PgOutputStreamingMode? streamingMode = null, bool? messages = null, bool? twoPhase = null) -> void
-YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.PgOutputReplicationOptions(System.Collections.Generic.IEnumerable<string!>! publicationNames, YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion protocolVersion, bool? binary = null, YBNpgsql.Replication.PgOutput.PgOutputStreamingMode? streamingMode = null, bool? messages = null, bool? twoPhase = null) -> void
-YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.ProtocolVersion.get -> YBNpgsql.Replication.PgOutput.PgOutputProtocolVersion
-*REMOVED*YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.ProtocolVersion.get -> ulong
-YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.StreamingMode.get -> YBNpgsql.Replication.PgOutput.PgOutputStreamingMode?
-*REMOVED*YBNpgsql.Replication.PgOutput.PgOutputReplicationOptions.Streaming.get -> bool?
-YBNpgsql.Replication.PgOutput.PgOutputStreamingMode
-YBNpgsql.Replication.PgOutput.PgOutputStreamingMode.Off = 0 -> YBNpgsql.Replication.PgOutput.PgOutputStreamingMode
-YBNpgsql.Replication.PgOutput.PgOutputStreamingMode.On = 1 -> YBNpgsql.Replication.PgOutput.PgOutputStreamingMode
-YBNpgsql.Replication.PgOutput.PgOutputStreamingMode.Parallel = 2 -> YBNpgsql.Replication.PgOutput.PgOutputStreamingMode
-YBNpgsql.SslNegotiation
-YBNpgsql.SslNegotiation.Direct = 1 -> YBNpgsql.SslNegotiation
-YBNpgsql.SslNegotiation.Postgres = 0 -> YBNpgsql.SslNegotiation
-override YBNpgsql.NpgsqlMultiHostDataSource.Clear() -> void
+#nullable enable
+Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<YBNpgsql.NpgsqlDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<System.IServiceProvider!, YBNpgsql.NpgsqlDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<YBNpgsql.NpgsqlSlimDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddMultiHostNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<System.IServiceProvider!, YBNpgsql.NpgsqlSlimDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<YBNpgsql.NpgsqlDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<System.IServiceProvider!, YBNpgsql.NpgsqlDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<YBNpgsql.NpgsqlSlimDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Microsoft.Extensions.DependencyInjection.NpgsqlServiceCollectionExtensions.AddNpgsqlSlimDataSource(this Microsoft.Extensions.DependencyInjection.IServiceCollection! serviceCollection, string! connectionString, System.Action<System.IServiceProvider!, YBNpgsql.NpgsqlSlimDataSourceBuilder!>! dataSourceBuilderAction, Microsoft.Extensions.DependencyInjection.ServiceLifetime connectionLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Transient, Microsoft.Extensions.DependencyInjection.ServiceLifetime dataSourceLifetime = Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, object? serviceKey = null) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+*REMOVED*YBNpgsql.NpgsqlConnectionStringBuilder.Multiplexing.get -> bool
+*REMOVED*YBNpgsql.NpgsqlConnectionStringBuilder.Multiplexing.set -> void
+*REMOVED*YBNpgsql.NpgsqlConnectionStringBuilder.WriteCoalescingBufferThresholdBytes.get -> int
+*REMOVED*YBNpgsql.NpgsqlConnectionStringBuilder.WriteCoalescingBufferThresholdBytes.set -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.Create(uint preferredOid = 0) -> uint
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.CreateAsync(uint preferredOid, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<uint>!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.ExportRemote(uint oid, string! path) -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.ExportRemoteAsync(uint oid, string! path, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.Has64BitSupport.get -> bool
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.ImportRemote(string! path, uint oid = 0) -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.ImportRemoteAsync(string! path, uint oid, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.MaxTransferBlockSize.get -> int
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.MaxTransferBlockSize.set -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.NpgsqlLargeObjectManager(YBNpgsql.NpgsqlConnection! connection) -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.OpenRead(uint oid) -> YBNpgsql.NpgsqlLargeObjectStream!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.OpenReadAsync(uint oid, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<YBNpgsql.NpgsqlLargeObjectStream!>!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.OpenReadWrite(uint oid) -> YBNpgsql.NpgsqlLargeObjectStream!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.OpenReadWriteAsync(uint oid, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<YBNpgsql.NpgsqlLargeObjectStream!>!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.Unlink(uint oid) -> void
+*REMOVED*YBNpgsql.NpgsqlLargeObjectManager.UnlinkAsync(uint oid, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectStream
+*REMOVED*YBNpgsql.NpgsqlLargeObjectStream.GetLengthAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long>!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectStream.Has64BitSupport.get -> bool
+*REMOVED*YBNpgsql.NpgsqlLargeObjectStream.SeekAsync(long offset, System.IO.SeekOrigin origin, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long>!
+*REMOVED*YBNpgsql.NpgsqlLargeObjectStream.SetLength(long value, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.CanRead.get -> bool
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.CanSeek.get -> bool
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.CanTimeout.get -> bool
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.CanWrite.get -> bool
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Close() -> void
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Flush() -> void
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Length.get -> long
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Position.get -> long
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Position.set -> void
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Read(byte[]! buffer, int offset, int count) -> int
+YBNpgsql.NpgsqlConnection.BeginTransaction(System.Data.IsolationLevel level, YBNpgsql.NpgsqlTransactionOptions options) -> YBNpgsql.NpgsqlTransaction!
+YBNpgsql.NpgsqlConnection.BeginTransactionAsync(System.Data.IsolationLevel level, YBNpgsql.NpgsqlTransactionOptions options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<YBNpgsql.NpgsqlTransaction!>
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.ReadAsync(byte[]! buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<int>!
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Seek(long offset, System.IO.SeekOrigin origin) -> long
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.SetLength(long value) -> void
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.Write(byte[]! buffer, int offset, int count) -> void
+*REMOVED*override YBNpgsql.NpgsqlLargeObjectStream.WriteAsync(byte[]! buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+YBNpgsqlTypes.NpgsqlRange<T>.LowerBound.get -> T?
+YBNpgsqlTypes.NpgsqlRange<T>.UpperBound.get -> T?
+YBNpgsqlTypes.NpgsqlRange<T>.NpgsqlRange(T? lowerBound, bool lowerBoundIsInclusive, bool lowerBoundInfinite, T? upperBound, bool upperBoundIsInclusive, bool upperBoundInfinite) -> void
 override YBNpgsql.ClusterAwareDataSource.Clear() -> void
-YBNpgsql.NpgsqlDataSource.ReloadTypes() -> void
-YBNpgsql.NpgsqlDataSource.ReloadTypesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-YBNpgsql.NpgsqlConnection.ReloadTypesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-*REMOVED*YBNpgsql.NpgsqlConnection.ReloadTypesAsync() -> System.Threading.Tasks.Task!
-*REMOVED*YBNpgsql.NpgsqlDataSourceBuilder.MapComposite(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlDataSourceBuilder.MapComposite<T>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlDataSourceBuilder.MapEnum(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlDataSourceBuilder.MapEnum<TEnum>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlSlimDataSourceBuilder.MapComposite(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlSlimDataSourceBuilder.MapComposite<T>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlSlimDataSourceBuilder.MapEnum(System.Type! clrType, string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!
-*REMOVED*YBNpgsql.NpgsqlSlimDataSourceBuilder.MapEnum<TEnum>(string? pgName = null, YBNpgsql.INpgsqlNameTranslator? nameTranslator = null) -> YBNpgsql.TypeMapping.INpgsqlTypeMapper!

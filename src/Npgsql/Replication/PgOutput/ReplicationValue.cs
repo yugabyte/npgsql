@@ -26,7 +26,7 @@ public class ReplicationValue
     public TupleDataKind Kind { get; private set; }
 
     FieldDescription _fieldDescription = null!;
-    ColumnInfo _lastInfo;
+    ReadConversionContext _lastConversionContext;
     bool _isConsumed;
 
     PgReader PgReader => _readBuffer.PgReader;
@@ -38,7 +38,7 @@ public class ReplicationValue
         Kind = kind;
         Length = length;
         _fieldDescription = fieldDescription;
-        _lastInfo = default;
+        _lastConversionContext = default;
         _isConsumed = false;
     }
 
@@ -90,42 +90,7 @@ public class ReplicationValue
     /// An optional token to cancel the asynchronous operation. The default value is <see cref="CancellationToken.None"/>.
     /// </param>
     /// <returns></returns>
-    public async ValueTask<T> Get<T>(CancellationToken cancellationToken = default)
-    {
-        CheckActive();
-
-        _fieldDescription.GetInfo(typeof(T), ref _lastInfo);
-        var info = _lastInfo;
-
-        switch (Kind)
-        {
-        case TupleDataKind.Null:
-            // When T is a Nullable<T> (and only in that case), we support returning null
-            if (default(T) is null && typeof(T).IsValueType)
-                return default!;
-
-            if (typeof(T) == typeof(object))
-                return (T)(object)DBNull.Value;
-
-            ThrowHelper.ThrowInvalidCastException_NoValue(_fieldDescription);
-            break;
-
-        case TupleDataKind.UnchangedToastedValue:
-            throw new InvalidCastException(
-                $"Column '{_fieldDescription.Name}' is an unchanged TOASTed value (actual value not sent).");
-        }
-
-        using var registration = _readBuffer.Connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
-
-        var reader = PgReader;
-        reader.Init(Length, _fieldDescription.DataFormat);
-        await reader.StartReadAsync(info.ConverterInfo.BufferRequirement, cancellationToken).ConfigureAwait(false);
-        var result = info.AsObject
-            ? (T)await info.ConverterInfo.Converter.ReadAsObjectAsync(reader, cancellationToken).ConfigureAwait(false)
-            : await info.ConverterInfo.Converter.UnsafeDowncast<T>().ReadAsync(reader, cancellationToken).ConfigureAwait(false);
-        await reader.EndReadAsync().ConfigureAwait(false);
-        return result;
-    }
+    public ValueTask<T> Get<T>(CancellationToken cancellationToken = default) => GetAsyncCore<T>(cancellationToken);
 
     /// <summary>
     /// Gets the value of the specified column as an instance of <see cref="object"/>.
@@ -134,57 +99,17 @@ public class ReplicationValue
     /// An optional token to cancel the asynchronous operation. The default value is <see cref="CancellationToken.None"/>.
     /// </param>
     /// <returns></returns>
-    public ValueTask<object> Get(CancellationToken cancellationToken = default) => Get<object>(cancellationToken);
+    public ValueTask<object> Get(CancellationToken cancellationToken = default) => GetAsyncCore<object>(cancellationToken);
 
     /// <summary>
     /// Retrieves data as a <see cref="Stream"/>.
     /// </summary>
-    public Stream GetStream()
-    {
-        CheckActive();
-
-        switch (Kind)
-        {
-        case TupleDataKind.Null:
-            ThrowHelper.ThrowInvalidCastException_NoValue(_fieldDescription);
-            break;
-
-        case TupleDataKind.UnchangedToastedValue:
-            throw new InvalidCastException($"Column '{_fieldDescription.Name}' is an unchanged TOASTed value (actual value not sent).");
-        }
-
-        var reader = PgReader;
-        reader.Init(Length, _fieldDescription.DataFormat);
-        return reader.GetStream(canSeek: false);
-    }
+    public Stream GetStream() => GetCore<Stream>();
 
     /// <summary>
     /// Retrieves data as a <see cref="TextReader"/>.
     /// </summary>
-    public TextReader GetTextReader()
-    {
-        CheckActive();
-
-        ref var info = ref _lastInfo;
-        _fieldDescription.GetInfo(typeof(TextReader), ref info);
-
-        switch (Kind)
-        {
-        case TupleDataKind.Null:
-            ThrowHelper.ThrowInvalidCastException_NoValue(_fieldDescription);
-            break;
-
-        case TupleDataKind.UnchangedToastedValue:
-            throw new InvalidCastException($"Column '{_fieldDescription.Name}' is an unchanged TOASTed value (actual value not sent).");
-        }
-
-        var reader = PgReader;
-        reader.Init(Length, _fieldDescription.DataFormat);
-        reader.StartRead(info.ConverterInfo.BufferRequirement);
-        var result = (TextReader)info.ConverterInfo.Converter.ReadAsObject(reader);
-        reader.EndRead();
-        return result;
-    }
+    public TextReader GetTextReader() => GetCore<TextReader>();
 
     internal async Task Consume(CancellationToken cancellationToken)
     {
@@ -193,16 +118,74 @@ public class ReplicationValue
 
         var reader = PgReader;
         if (!reader.Initialized)
-            reader.Init(Length, _fieldDescription.DataFormat);
+            reader.Init(_fieldDescription.DataFormat, Length);
         await reader.ConsumeAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         await reader.CommitAsync().ConfigureAwait(false);
 
         _isConsumed = true;
     }
 
-    void CheckActive()
+    T GetCore<T>()
     {
-        if (PgReader.Initialized)
+        ThrowIfInitialized();
+
+        switch (Kind)
+        {
+        case TupleDataKind.Null:
+            return DbNullOrThrow<T>();
+
+        case TupleDataKind.UnchangedToastedValue:
+            throw new InvalidCastException(
+                $"Column '{_fieldDescription.Name}' is an unchanged TOASTed value (actual value not sent).");
+        }
+
+        _fieldDescription.GetConversionContext(typeof(T), ref _lastConversionContext);
+        var conversionContext = _lastConversionContext;
+
+        var reader = PgReader;
+        reader.Init(conversionContext.Binding.DataFormat, Length);
+        return conversionContext.TypeInfo.ReadFieldValue<T>(PgReader, conversionContext.Binding);
+    }
+
+    async ValueTask<T> GetAsyncCore<T>(CancellationToken cancellationToken)
+    {
+        ThrowIfInitialized();
+
+        switch (Kind)
+        {
+        case TupleDataKind.Null:
+            return DbNullOrThrow<T>();
+
+        case TupleDataKind.UnchangedToastedValue:
+            throw new InvalidCastException(
+                $"Column '{_fieldDescription.Name}' is an unchanged TOASTed value (actual value not sent).");
+        }
+
+        _fieldDescription.GetConversionContext(typeof(T), ref _lastConversionContext);
+        var conversionContext = _lastConversionContext;
+
+        using var registration = _readBuffer.Connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
+
+        var reader = PgReader;
+        reader.Init(conversionContext.Binding.DataFormat, Length);
+        return await conversionContext.TypeInfo.ReadFieldValueAsync<T>(PgReader, conversionContext.Binding, cancellationToken).ConfigureAwait(false);
+    }
+
+    T DbNullOrThrow<T>()
+    {
+        // When T is a Nullable<T> (and only in that case), we support returning null
+        if (default(T) is null && typeof(T).IsValueType)
+            return default!;
+        if (typeof(T) == typeof(object))
+            return (T)(object)DBNull.Value;
+        ThrowHelper.ThrowInvalidCastException_NoValue(_fieldDescription);
+        return default!;
+    }
+
+    void ThrowIfInitialized()
+    {
+        // Once a value has been consumed, the buffer has moved on, so reading it now would read foreign data
+        if (_isConsumed || PgReader.Initialized)
             throw new InvalidOperationException("Column has already been consumed");
     }
 }
