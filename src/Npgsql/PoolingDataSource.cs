@@ -346,6 +346,7 @@ class PoolingDataSource : NpgsqlDataSource
         }
 
         // Statement order is important since we have synchronous completions on the channel.
+        // Set for every pool, not just YBPoolingWrapperDataSource: CheckIdleConnector claims through this flag.
         Volatile.Write(ref connector.IdleInPool, 1);
         Interlocked.Increment(ref _idleCount);
         var written = IdleConnectorWriter.TryWrite(connector);
