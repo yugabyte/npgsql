@@ -1,5 +1,6 @@
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 using System;
 using System.Data;
@@ -8,7 +9,7 @@ using System.Threading.Tasks;
 // ReSharper disable AccessToModifiedClosure
 // ReSharper disable AccessToDisposedClosure
 
-namespace YBNpgsql.Tests.Plugins;
+namespace YBNpgsql.PluginTests;
 
 /// <summary>
 /// Tests for the Npgsql.Json.NET mapping plugin

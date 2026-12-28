@@ -5,9 +5,10 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using YBNpgsql.Tests.Support;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 
-namespace YBNpgsql.Tests;
+namespace YBNpgsql.DependencyInjection.Tests;
 
 [TestFixture(DataSourceMode.Standard)]
 [TestFixture(DataSourceMode.Slim)]

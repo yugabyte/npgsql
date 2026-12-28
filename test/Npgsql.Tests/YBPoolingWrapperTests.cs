@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 using System;
 using System.Collections.Generic;
 using System.Threading;

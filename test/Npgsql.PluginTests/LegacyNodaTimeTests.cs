@@ -3,9 +3,10 @@ using System.Data;
 using System.Threading.Tasks;
 using NodaTime;
 using YBNpgsql.NodaTime.Internal;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 
-namespace YBNpgsql.Tests.Plugins;
+namespace YBNpgsql.PluginTests;
 
 [NonParallelizable] // Since this test suite manipulates an AppContext switch
 public class LegacyNodaTimeTests : TestBase

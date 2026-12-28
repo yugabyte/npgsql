@@ -5,10 +5,11 @@ using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Geometries.Implementation;
 using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 using static YBNpgsql.Tests.TestUtil;
 
-namespace YBNpgsql.Tests.Plugins;
+namespace YBNpgsql.PluginTests;
 
 public class NetTopologySuiteTests : TestBase
 {

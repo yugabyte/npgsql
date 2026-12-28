@@ -1,3 +1,5 @@
+#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
+#pragma warning disable NUnit1034 // Also a base class; making it abstract would drop its own tests
 using System;
 using System.Collections.Generic;
 using System.Net;

@@ -4,9 +4,10 @@ using System.Threading.Tasks;
 using NodaTime;
 using YBNpgsql.Util;
 using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 
-namespace YBNpgsql.Tests.Plugins;
+namespace YBNpgsql.PluginTests;
 
 [TestFixture(false)]
 #if DEBUG

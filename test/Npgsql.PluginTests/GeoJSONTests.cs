@@ -8,10 +8,11 @@ using GeoJSON.Net.CoordinateReferenceSystem;
 using GeoJSON.Net.Geometry;
 using Newtonsoft.Json;
 using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 using static YBNpgsql.Tests.TestUtil;
 
-namespace YBNpgsql.Tests.Plugins;
+namespace YBNpgsql.PluginTests;
 
 public class GeoJSONTests : TestBase
 {
