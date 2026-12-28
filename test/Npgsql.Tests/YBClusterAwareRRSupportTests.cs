@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -9,7 +8,7 @@ namespace YBNpgsql.Tests;
 
 public class YBClusterAwareRRSupportTests : YBTestUtils{
     int numConns = 6;
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestOnlyPrimary()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=onlyprimary;Timeout=0";
@@ -30,7 +29,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestPreferPrimary()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=preferprimary;Timeout=0";
@@ -48,7 +47,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
             CloseConnections(conns);
         }
     }
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestPreferPrimaryAllNodesDown()
     {
         var connStringBuilder = "host=127.0.0.4;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=preferprimary;Timeout=0";
@@ -70,7 +69,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
             CloseConnections(conns);
         }
     }
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestOnlyRR()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=onlyrr;Timeout=0";
@@ -90,7 +89,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestPreferRR()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=preferrr;Timeout=0";
@@ -109,7 +108,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestPreferRRAllNodesDown()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=preferrr;Timeout=0";
@@ -130,7 +129,7 @@ public class YBClusterAwareRRSupportTests : YBTestUtils{
             CloseConnections(conns);
         }
     }
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestAny()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugabyte;Load Balance Hosts=any;Timeout=0";

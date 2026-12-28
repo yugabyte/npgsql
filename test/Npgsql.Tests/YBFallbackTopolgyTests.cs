@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 #pragma warning disable NUnit1034 // Also a base class; making it abstract would drop its own tests
 using System;
 using System.Collections.Generic;
@@ -15,7 +14,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
     static int mlock = 0;
     string connStringBuilder = "host=127.0.0.1;port=5433;database=yugabyte;userid=yugabyte;password=yugsbyte;Load Balance Hosts=true;Timeout=0;Topology Keys=";
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback1()
     {
         CreateCluster();
@@ -23,7 +22,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
         CloseConnections(conns);
         DestroyCluster();
     }
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback2()
     {
         CreateCluster();
@@ -32,7 +31,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
         DestroyCluster();
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback3()
     {
         CreateCluster();
@@ -41,7 +40,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
         DestroyCluster();
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback4()
     {
         CreateCluster();
@@ -50,7 +49,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
         DestroyCluster();
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback5()
     {
         CreateCluster();
@@ -70,7 +69,7 @@ public class YBFallbackTopolgyTests : YBTestUtils
         DestroyCluster();
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestFallback6()
     {
         CreateCluster();

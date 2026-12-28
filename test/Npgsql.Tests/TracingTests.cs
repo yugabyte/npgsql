@@ -146,7 +146,7 @@ public class TracingTests(bool async) : TestBase
         var exceptionTags = exceptionEvent.Tags.ToDictionary(t => t.Key, t => t.Value);
         Assert.That(exceptionTags, Has.Count.EqualTo(3));
 
-        Assert.That(exceptionTags["exception.type"], Is.EqualTo("Npgsql.PostgresException"));
+        Assert.That(exceptionTags["exception.type"], Is.EqualTo(typeof(PostgresException).FullName));
         Assert.That(exceptionTags["exception.message"], Does.Contain("relation \"non_existing_table\" does not exist"));
         Assert.That(exceptionTags["exception.stacktrace"], Does.Contain("relation \"non_existing_table\" does not exist"));
 
@@ -355,7 +355,7 @@ public class TracingTests(bool async) : TestBase
         var exceptionTags = exceptionEvent.Tags.ToDictionary(t => t.Key, t => t.Value);
         Assert.That(exceptionTags, Has.Count.EqualTo(3));
 
-        Assert.That(exceptionTags["exception.type"], Is.EqualTo("Npgsql.PostgresException"));
+        Assert.That(exceptionTags["exception.type"], Is.EqualTo(typeof(PostgresException).FullName));
         Assert.That(exceptionTags["exception.message"], Does.Contain("relation \"non_existing_table\" does not exist"));
         Assert.That(exceptionTags["exception.stacktrace"], Does.Contain("relation \"non_existing_table\" does not exist"));
     }
@@ -466,7 +466,7 @@ public class TracingTests(bool async) : TestBase
         var exceptionTags = exceptionEvent.Tags.ToDictionary(t => t.Key, t => t.Value);
         Assert.That(exceptionTags, Has.Count.EqualTo(3));
 
-        Assert.That(exceptionTags["exception.type"], Is.EqualTo("Npgsql.PostgresException"));
+        Assert.That(exceptionTags["exception.type"], Is.EqualTo(typeof(PostgresException).FullName));
         Assert.That(exceptionTags["exception.message"], Does.Contain("relation \"non_existing_table\" does not exist"));
         Assert.That(exceptionTags["exception.stacktrace"], Does.Contain("relation \"non_existing_table\" does not exist"));
     }
@@ -602,7 +602,7 @@ public class TracingTests(bool async) : TestBase
         var exceptionTags = exceptionEvent.Tags.ToDictionary(t => t.Key, t => t.Value);
         Assert.That(exceptionTags, Has.Count.EqualTo(3));
 
-        Assert.That(exceptionTags["exception.type"], Is.EqualTo("Npgsql.PostgresException"));
+        Assert.That(exceptionTags["exception.type"], Is.EqualTo(typeof(PostgresException).FullName));
         Assert.That(exceptionTags["exception.message"], Does.Contain("relation \"non_existing_table\" does not exist"));
         Assert.That(exceptionTags["exception.stacktrace"], Does.Contain("relation \"non_existing_table\" does not exist"));
     }

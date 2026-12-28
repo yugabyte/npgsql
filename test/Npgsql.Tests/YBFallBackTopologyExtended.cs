@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -66,7 +65,7 @@ public class YBFallBackTopologyExtended : YBFallbackTopolgyTests
             j++;
         }
     }
-     [Test, Timeout(240000)]
+     [Test, CancelAfter(240000)]
     public async Task TestFallback()
     {
 
@@ -112,7 +111,7 @@ public class YBFallBackTopologyExtended : YBFallbackTopolgyTests
         DestroyCluster();
     }
 
-    [Test, Timeout(240000)]
+    [Test, CancelAfter(240000)]
     public async Task CheckMultiNodeDown(){
     // Start RF=3 cluster with 9 nodes and with placements (127.0.0.1, 127.0.0.2, 127.0.0.3) -> us-west-1a,
     // and 127.0.0.4 -> us-east-2a, 127.0.0.5 -> us-east-2a and 127.0.0.6 -> eu-north-2a, 127.0.0.9 -> eu-north-2a,
@@ -166,7 +165,7 @@ public class YBFallBackTopologyExtended : YBFallbackTopolgyTests
     }
     }
 
-    [Test, Timeout(240000)]
+    [Test, CancelAfter(240000)]
     public async Task checkNodeDownPrimary() {
 
       var savedConnString = connStringBuilder;

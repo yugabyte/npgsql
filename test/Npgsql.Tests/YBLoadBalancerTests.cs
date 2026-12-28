@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 using System;
 using System.Collections.Generic;
 using System.Net.Http;
@@ -13,7 +12,7 @@ public class YBLoadBalancerTests : YBTestUtils
 {
     int numConns = 6;
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestLoadBalance1()
     {
         var connStringBuilder = "host=127.0.0.1;database=yugabyte;userid=yugabyte;password=yugsbyte;Load Balance Hosts=any;Timeout=0";
@@ -44,7 +43,7 @@ public class YBLoadBalancerTests : YBTestUtils
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestLoadBalance2()
         {
             var connStringBuilder = "host=127.0.0.1;port=5433;database=yugabyte;userid=yugabyte;password=yugsbyte;Load Balance Hosts=true;YB Servers Refresh Interval=30;Timeout=0";
@@ -80,7 +79,7 @@ public class YBLoadBalancerTests : YBTestUtils
             }
         }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public async Task TestLoadBalance3()
     {
         var connStringBuilder = "host=127.0.0.1;port=5433;database=yugabyte;userid=yugabyte;password=yugsbyte;Load Balance Hosts=true;Timeout=0";

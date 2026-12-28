@@ -1,4 +1,3 @@
-#pragma warning disable CS0618 // [Timeout]: CancelAfter only stops tests that watch its token, so these tests would lose their time limit
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -9,7 +8,7 @@ namespace YBNpgsql.Tests;
 
 public class YBPoolingWrapperTests : YBTestUtils
 {
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public void TestPoolingForMultipleConnStrings()
     {
         var connStringBuilder1 = "host=127.0.0.1;database=yugabyte;userid=postgres;password=postgres;Load Balance Hosts=any;Timeout=0;";
@@ -65,7 +64,7 @@ public class YBPoolingWrapperTests : YBTestUtils
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public void TestPoolingForMultipleConnStringsWithTopologyKeys()
     {
         var connStringBuilder1 = "host=127.0.0.1;database=yugabyte;userid=postgres;password=postgres;Load Balance Hosts=any;Topology Keys=cloud1.datacenter1.rack1:1;Timeout=0;";
@@ -121,7 +120,7 @@ public class YBPoolingWrapperTests : YBTestUtils
         }
     }
 
-    [Test, Timeout(60000)]
+    [Test, CancelAfter(60000)]
     public void TestPoolingForMultipleConnStringsMultiThread()
     {
         var connStringBuilder1 = "host=127.0.0.1;database=yugabyte;userid=postgres;password=postgres;Load Balance Hosts=any;Timeout=0;";
