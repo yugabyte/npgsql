@@ -68,6 +68,7 @@ public class YBTopologyAwareRRSupportTests : YBTestUtils
             {
                 NpgsqlConnection conn = new NpgsqlConnection(connStringBuilder);
                 conn.Open();
+                UseOnCm(conn);
                 conns.Add(conn);
             }
 
@@ -278,6 +279,7 @@ public class YBTopologyAwareRRSupportTests : YBTestUtils
             {
                 NpgsqlConnection conn = new NpgsqlConnection(connStringBuilder);
                 conn.Open();
+                UseOnCm(conn);
                 conns.Add(conn);
             }
 
@@ -447,6 +449,7 @@ public class YBTopologyAwareRRSupportTests : YBTestUtils
             {
                 NpgsqlConnection conn = new NpgsqlConnection(connStringBuilder);
                 conn.Open();
+                UseOnCm(conn);
                 conns.Add(conn);
             }
 
@@ -494,6 +497,7 @@ public class YBTopologyAwareRRSupportTests : YBTestUtils
             {
                 NpgsqlConnection conn = new NpgsqlConnection(connString);
                 conn.Open();
+                UseOnCm(conn);
                 conns.Add(conn);
             }
 

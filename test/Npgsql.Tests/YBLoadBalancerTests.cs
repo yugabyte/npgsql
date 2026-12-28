@@ -152,6 +152,7 @@ public class YBLoadBalancerTests : YBTestUtils
             {
                 NpgsqlConnection conn = new NpgsqlConnection(connString);
                 conn.Open();
+                UseOnCm(conn);
                 conns.Add(conn);
             }
 
