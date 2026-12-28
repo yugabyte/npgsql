@@ -4,6 +4,8 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using YBNpgsql.Internal;
+using YBNpgsql.Util;
 
 namespace YBNpgsql.Tests;
 
@@ -427,6 +429,64 @@ class PoolTests : TestBase
 
         await conn.OpenAsync();
         Assert.That(conn.ProcessID, Is.Not.EqualTo(processId));
+    }
+
+    // YBPoolingWrapperDataSource lists a returned connector both in its own idle lists and in the base pool's idle
+    // channel. Taking it from one must leave the other entry dead. Before, Clear() (run when a connection breaks
+    // because its node went down) closed connectors already handed out from the YB lists.
+    [Test]
+    public async Task YBPoolingWrapper_Clear_does_not_close_rented_connector()
+    {
+        await using var template = CreateDataSource();
+        var (pool, key, c1, c2) = await OpenYBPoolingWrapper(template);
+        await using var poolScope = pool;
+
+        pool.Return(c1);
+        pool.Return(c2);
+        Assert.That(pool.TryGetIdleConnector(key, out var rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+
+        pool.Clear();
+        Assert.That(c1.State, Is.EqualTo(ConnectorState.Ready), "Clear() closed a rented connector");
+        Assert.That(c2.State, Is.EqualTo(ConnectorState.Closed), "Clear() left an idle connector open");
+
+        pool.Return(c1);
+        Assert.That(c1.State, Is.EqualTo(ConnectorState.Closed), "connectors opened before Clear() are closed on return");
+        Assert.That(pool.Statistics, Is.EqualTo((0, 0, 0)));
+    }
+
+    [Test]
+    public async Task YBPoolingWrapper_rented_connector_is_not_handed_out_again()
+    {
+        await using var template = CreateDataSource();
+        var (pool, key, c1, c2) = await OpenYBPoolingWrapper(template);
+        await using var poolScope = pool;
+
+        pool.Return(c1);
+        Assert.That(pool.TryGetIdleConnector(key, out var rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+        Assert.That(pool.TryGetIdleConnector(out _), Is.False, "the idle channel handed out a rented connector");
+
+        pool.Return(c1);
+        Assert.That(pool.TryGetIdleConnector(out rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+        Assert.That(pool.TryGetIdleConnector(key, out _), Is.False, "the YB idle list handed out a rented connector");
+
+        pool.Return(c1);
+        pool.Return(c2);
+        Assert.That(pool.Statistics, Is.EqualTo((2, 2, 0)));
+    }
+
+    static async Task<(YBPoolingWrapperDataSource, NpgsqlConnectionStringBuilder, NpgsqlConnector, NpgsqlConnector)>
+        OpenYBPoolingWrapper(NpgsqlDataSource template)
+    {
+        var key = template.Settings.Clone();
+        var pool = new YBPoolingWrapperDataSource(template.Settings.Clone(), template.Configuration);
+        var conn = NpgsqlConnection.FromDataSource(pool);
+        var timeout = new NpgsqlTimeout(TimeSpan.FromSeconds(30));
+        var c1 = await pool.OpenNewConnector(conn, timeout, async: true, CancellationToken.None, key);
+        var c2 = await pool.OpenNewConnector(conn, timeout, async: true, CancellationToken.None, key);
+        return (pool, key, c1!, c2!);
     }
 
     #region Support

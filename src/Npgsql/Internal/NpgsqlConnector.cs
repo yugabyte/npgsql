@@ -267,6 +267,14 @@ public sealed partial class NpgsqlConnector
 
     internal int ClearCounter { get; set; }
 
+    /// <summary>
+    /// 1 while the connector sits idle in its pool, 0 while it is rented out or closed. Taking a connector from the
+    /// pool must flip this from 1 to 0 (see <see cref="PoolingDataSource"/>), so that a connector that is listed more
+    /// than once (in the idle channel and in <see cref="YBPoolingWrapperDataSource"/>'s idle lists) is only handed out,
+    /// pruned or cleared by whoever takes it first.
+    /// </summary>
+    internal int IdleInPool;
+
     volatile bool _postgresCancellationPerformed;
     internal bool PostgresCancellationPerformed
     {
