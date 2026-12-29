@@ -440,6 +440,14 @@ public sealed class TopologyAwareDataSource: ClusterAwareDataSource
         }
     }
 
+    /// <summary>
+    /// The nodes of every placement level seen so far, by the address type (private or public) in use
+    /// </summary>
+    IEnumerable<string> GetAllKnownHosts()
+        => UseHostColumn == false
+            ? currentPublicIps.Keys.Concat(fallbackPublicIPs.OrderBy(level => level.Key).SelectMany(level => level.Value.Keys))
+            : AllPrimaryIps.Keys.Concat(AllRRIps.Keys);
+
     internal override bool Refresh()
     {
         _connectionLogger.LogDebug("Refreshing connection");
@@ -456,6 +464,9 @@ public sealed class TopologyAwareDataSource: ClusterAwareDataSource
         {
             initialHosts.AddRange(_hostsToNodeTypeMap.Keys);
         }
+        // _hostsToNodeTypeMap holds the nodes of one placement level only. If those are all down,
+        // a node of another level can still tell us about the cluster.
+        initialHosts.AddRange(GetAllKnownHosts());
 
         initialHosts = initialHosts.Distinct().ToList();
         foreach (var host in initialHosts.ToList())
