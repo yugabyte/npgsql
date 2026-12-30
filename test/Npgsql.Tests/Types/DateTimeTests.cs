@@ -1,34 +1,41 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Threading.Tasks;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests.Types;
+namespace YBNpgsql.Tests.Types;
 
-// Since this test suite manipulates TimeZone, it is incompatible with multiplexing
 public class DateTimeTests : TestBase
 {
     #region Date
 
     [Test]
     public Task Date_as_DateOnly()
-        => AssertType(new DateOnly(2020, 10, 1), "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date);
+        => AssertType(new DateOnly(2020, 10, 1), "2020-10-01", "date", dbType: DbType.Date);
 
     [Test]
     public Task Date_as_DateTime()
-        => AssertType(new DateTime(2020, 10, 1), "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefault: false);
+        => AssertType(new DateTime(2020, 10, 1), "2020-10-01",
+            "date", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Date, DbType.DateTime2), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Date_as_DateTime_with_date_and_time_before_2000()
-        => AssertTypeWrite(new DateTime(1980, 10, 1, 11, 0, 0), "1980-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefault: false);
+        => AssertTypeWrite(new DateTime(1980, 10, 1, 11, 0, 0), "1980-10-01",
+            "date", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Date, DbType.DateTime2));
 
     // Internal PostgreSQL representation (days since 2020-01-01), for out-of-range values.
     [Test]
     public Task Date_as_int()
-        => AssertType(7579, "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefault: false);
+        => AssertType(7579, "2020-10-01",
+            "date", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Date, DbType.Int32), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Daterange_as_NpgsqlRange_of_DateOnly()
@@ -36,7 +43,6 @@ public class DateTimeTests : TestBase
             new NpgsqlRange<DateOnly>(new(2002, 3, 4), true, new(2002, 3, 6), false),
             "[2002-03-04,2002-03-06)",
             "daterange",
-            NpgsqlDbType.DateRange,
             skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
     [Test]
@@ -48,18 +54,16 @@ public class DateTimeTests : TestBase
                 new NpgsqlRange<DateOnly>(new(2002, 3, 8), true, new(2002, 3, 9), false)
             },
             """{"[2002-03-04,2002-03-06)","[2002-03-08,2002-03-09)"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefaultForWriting: false);
+            "daterange[]", dataTypeInference: DataTypeInference.Mismatch,
+            valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Daterange_as_NpgsqlRange_of_DateTime()
         => AssertType(
             new NpgsqlRange<DateTime>(new(2002, 3, 4), true, new(2002, 3, 6), false),
             "[2002-03-04,2002-03-06)",
-            "daterange",
-            NpgsqlDbType.DateRange,
-            isDefault: false);
+            "daterange", dataTypeInference: DataTypeInference.Mismatch,
+            valueTypeEqualsFieldType: false);
 
     [Test]
     public async Task Datemultirange_as_array_of_NpgsqlRange_of_DateOnly()
@@ -74,8 +78,7 @@ public class DateTimeTests : TestBase
                 new NpgsqlRange<DateOnly>(new(2002, 3, 8), true, new(2002, 3, 11), false)
             },
             "{[2002-03-04,2002-03-06),[2002-03-08,2002-03-11)}",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange);
+            "datemultirange");
     }
 
     [Test]
@@ -91,9 +94,8 @@ public class DateTimeTests : TestBase
                 new NpgsqlRange<DateTime>(new(2002, 3, 8), true, new(2002, 3, 11), false)
             },
             "{[2002-03-04,2002-03-06),[2002-03-08,2002-03-11)}",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange,
-            isDefault: false);
+            "datemultirange", dataTypeInference: DataTypeInference.Mismatch,
+            valueTypeEqualsFieldType: false);
     }
 
     #endregion
@@ -102,22 +104,15 @@ public class DateTimeTests : TestBase
 
     [Test]
     public Task Time_as_TimeOnly()
-        => AssertType(
-            new TimeOnly(10, 45, 34, 500),
-            "10:45:34.5",
+        => AssertType(new TimeOnly(10, 45, 34, 500), "10:45:34.5",
             "time without time zone",
-            NpgsqlDbType.Time,
-            DbType.Time);
+            dbType: DbType.Time);
 
     [Test]
     public Task Time_as_TimeSpan()
-        => AssertType(
-            new TimeSpan(0, 10, 45, 34, 500),
-            "10:45:34.5",
-            "time without time zone",
-            NpgsqlDbType.Time,
-            DbType.Time,
-            isDefault: false);
+        => AssertType(new TimeSpan(0, 10, 45, 34, 500), "10:45:34.5",
+            "time without time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Time, DbType.Object), valueTypeEqualsFieldType: false);
 
     #endregion
 
@@ -137,7 +132,9 @@ public class DateTimeTests : TestBase
 
     [Test, TestCaseSource(nameof(TimeTzValues))]
     public Task TimeTz_as_DateTimeOffset(DateTimeOffset time, string sqlLiteral)
-        => AssertType(time, sqlLiteral, "time with time zone", NpgsqlDbType.TimeTz, isDefault: false);
+        => AssertType(time, sqlLiteral,
+            "time with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Object, DbType.DateTime));
 
     #endregion
 
@@ -156,28 +153,24 @@ public class DateTimeTests : TestBase
     [Test, TestCaseSource(nameof(TimestampValues))]
     public async Task Timestamp_as_DateTime(DateTime dateTime, string sqlLiteral)
     {
-        await AssertType(dateTime, sqlLiteral, "timestamp without time zone", NpgsqlDbType.Timestamp, DbType.DateTime2,
+        await AssertType(dateTime, sqlLiteral, "timestamp without time zone", dbType: DbType.DateTime2,
             // Explicitly check kind as well.
             comparer: (actual, expected) => actual.Kind == expected.Kind && actual.Equals(expected));
 
         await AssertType(
-            new List<DateTime> { dateTime, dateTime }, $$"""{"{{sqlLiteral}}","{{sqlLiteral}}"}""", "timestamp without time zone[]", NpgsqlDbType.Timestamp | NpgsqlDbType.Array,
-            isDefaultForReading: false);
+            new List<DateTime> { dateTime, dateTime }, $$"""{"{{sqlLiteral}}","{{sqlLiteral}}"}""", "timestamp without time zone[]",
+            valueTypeEqualsFieldType: false);
     }
 
     [Test]
     public Task Timestamp_cannot_write_utc_DateTime()
-        => AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc), "timestamp without time zone");
+        => AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc), "timestamp without time zone");
 
     [Test]
     public Task Timestamp_as_long()
-        => AssertType(
-            -54297202000000,
-            "1998-04-12 13:26:38",
-            "timestamp without time zone",
-            NpgsqlDbType.Timestamp,
-            DbType.DateTime2,
-            isDefault: false);
+        => AssertType(-54297202000000, "1998-04-12 13:26:38",
+            "timestamp without time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime2, DbType.Int64), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamp_cannot_use_as_DateTimeOffset()
@@ -194,7 +187,6 @@ public class DateTimeTests : TestBase
                 new(1998, 4, 12, 15, 26, 38, DateTimeKind.Local)),
             @"[""1998-04-12 13:26:38"",""1998-04-12 15:26:38""]",
             "tsrange",
-            NpgsqlDbType.TimestampRange,
             skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
     [Test]
@@ -211,8 +203,7 @@ public class DateTimeTests : TestBase
             },
             """{"[\"1998-04-12 13:26:38\",\"1998-04-12 15:26:38\"]","[\"1998-04-13 13:26:38\",\"1998-04-13 15:26:38\"]"}""",
             "tsrange[]",
-            NpgsqlDbType.TimestampRange | NpgsqlDbType.Array,
-            isDefault: false);
+            dataTypeInference: DataTypeInference.Mismatch);
 
     [Test]
     public async Task Tsmultirange_as_array_of_NpgsqlRange_of_DateTime()
@@ -231,8 +222,33 @@ public class DateTimeTests : TestBase
                     new(1998, 4, 13, 15, 26, 38, DateTimeKind.Local)),
             },
             @"{[""1998-04-12 13:26:38"",""1998-04-12 15:26:38""],[""1998-04-13 13:26:38"",""1998-04-13 15:26:38""]}",
-            "tsmultirange",
-            NpgsqlDbType.TimestampMultirange);
+            "tsmultirange");
+    }
+
+    // Pins the structural property the composite fast-path depends on: the registered DateTime
+    // providers (timestamp / timestamptz, plus their range and multirange variants) are
+    // pgTypeIdClassified, so a resolution with a decided pgTypeId erases the provider and returns
+    // a PgConcreteTypeInfo. Composite fields always resolve with a decided pgTypeId from metadata,
+    // so this is what makes a DateTime field non-provider-backed. Array compositions over an erased
+    // element propagate the erasure via the dual-mapper composer's concrete branch.
+    [Test]
+    public async Task DateTime_resolution_is_erased_to_concrete_when_pgTypeId_is_decided()
+    {
+        await using var dataSource = CreateDataSource();
+        await using var _ = await dataSource.OpenConnectionAsync();
+        var options = dataSource.CurrentReloadableState.SerializerOptions;
+
+        Assert.That(options.GetTypeInfo(typeof(DateTime), DataTypeNames.Timestamp), Is.TypeOf<PgConcreteTypeInfo>());
+        Assert.That(options.GetTypeInfo(typeof(DateTime), DataTypeNames.TimestampTz), Is.TypeOf<PgConcreteTypeInfo>());
+
+        var timestampArray = DataTypeNames.Timestamp.ToArrayName();
+        Assert.That(options.GetTypeInfo(typeof(DateTime[]), timestampArray), Is.TypeOf<PgConcreteTypeInfo>());
+        Assert.That(options.GetTypeInfo(typeof(DateTime?[]), timestampArray), Is.TypeOf<PgConcreteTypeInfo>());
+        Assert.That(options.GetTypeInfo(typeof(List<DateTime>), timestampArray), Is.TypeOf<PgConcreteTypeInfo>());
+
+        // No decided pgTypeId — wrapper short-circuits, provider stays alive for late selection.
+        Assert.That(options.GetDefaultTypeInfo(typeof(DateTime)), Is.TypeOf<PgProviderTypeInfo>());
+        Assert.That(options.GetDefaultTypeInfo(typeof(DateTime[])), Is.TypeOf<PgProviderTypeInfo>());
     }
 
     #endregion
@@ -254,30 +270,32 @@ public class DateTimeTests : TestBase
     [Test, TestCaseSource(nameof(TimestampTzWriteValues))]
     public async Task Timestamptz_as_DateTime(DateTime dateTime, string sqlLiteral)
     {
-        await AssertType(dateTime, sqlLiteral, "timestamp with time zone", NpgsqlDbType.TimestampTz, DbType.DateTime,
+        await AssertType(dateTime, sqlLiteral, "timestamp with time zone", dbType: DbType.DateTime,
             // Explicitly check kind as well.
             comparer: (actual, expected) => actual.Kind == expected.Kind && actual.Equals(expected));
 
         await AssertType(
-            new List<DateTime> { dateTime, dateTime }, $$"""{"{{sqlLiteral}}","{{sqlLiteral}}"}""", "timestamp with time zone[]", NpgsqlDbType.TimestampTz | NpgsqlDbType.Array,
-            isDefaultForReading: false);
+            new List<DateTime> { dateTime, dateTime }, $$"""{"{{sqlLiteral}}","{{sqlLiteral}}"}""", "timestamp with time zone[]",
+            valueTypeEqualsFieldType: false);
 
     }
 
     [Test]
     public async Task Timestamptz_infinity_as_DateTime()
     {
-        await AssertType(DateTime.MinValue, "-infinity", "timestamp with time zone", NpgsqlDbType.TimestampTz, DbType.DateTime,
-            isDefault: false);
-        await AssertType(DateTime.MaxValue, "infinity", "timestamp with time zone", NpgsqlDbType.TimestampTz, DbType.DateTime,
-            isDefault: false);
+        await AssertType(DateTime.MinValue, "-infinity",
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime, DbType.DateTime2));
+        await AssertType(DateTime.MaxValue, "infinity",
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime, DbType.DateTime2));
     }
 
     [Test]
     public async Task Timestamptz_cannot_write_non_utc_DateTime()
     {
-        await AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Unspecified), "timestamp with time zone");
-        await AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local), "timestamp with time zone");
+        await AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Unspecified), "timestamp with time zone");
+        await AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local), "timestamp with time zone");
     }
 
     [Test]
@@ -287,9 +305,8 @@ public class DateTimeTests : TestBase
             new DateTimeOffset(1998, 4, 12, 13, 26, 38, TimeSpan.Zero),
             "1998-04-12 15:26:38+02",
             "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isDefaultForReading: false);
+            dbType: DbType.DateTime,
+            valueTypeEqualsFieldType: false);
 
         Assert.That(dateTimeOffset.Offset, Is.EqualTo(TimeSpan.Zero));
     }
@@ -299,25 +316,18 @@ public class DateTimeTests : TestBase
         => AssertTypeWrite(
             new DateTimeOffset(1998, 4, 12, 13, 26, 38, TimeSpan.Zero),
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTimeOffset,
-            inferredDbType: DbType.DateTime,
-            isDefault: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime, DbType.DateTime, DbType.DateTimeOffset));
 
     [Test]
     public Task Timestamptz_cannot_write_non_utc_DateTimeOffset()
-        => AssertTypeUnsupportedWrite<DateTimeOffset, ArgumentException>(new DateTimeOffset(1998, 4, 12, 13, 26, 38, TimeSpan.FromHours(2)));
+        => AssertTypeUnsupportedWrite<DateTimeOffset, InvalidCastException, ArgumentException>(new DateTimeOffset(1998, 4, 12, 13, 26, 38, TimeSpan.FromHours(2)));
 
     [Test]
     public Task Timestamptz_as_long()
-        => AssertType(
-            -54297202000000,
-            "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isDefault: false);
+        => AssertType(-54297202000000, "1998-04-12 15:26:38+02",
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime, DbType.Int64), valueTypeEqualsFieldType: false);
 
     [Test]
     public async Task Timestamptz_array_as_DateTimeOffset_array()
@@ -330,8 +340,7 @@ public class DateTimeTests : TestBase
             },
             """{"1998-04-12 15:26:38+02","1999-04-12 15:26:38+02"}""",
             "timestamp with time zone[]",
-            NpgsqlDbType.TimestampTz | NpgsqlDbType.Array,
-            isDefaultForReading: false);
+            valueTypeEqualsFieldType: false);
 
         Assert.That(dateTimeOffsets[0].Offset, Is.EqualTo(TimeSpan.Zero));
         Assert.That(dateTimeOffsets[1].Offset, Is.EqualTo(TimeSpan.Zero));
@@ -345,7 +354,6 @@ public class DateTimeTests : TestBase
                 new DateTime(1998, 4, 12, 15, 26, 38, DateTimeKind.Utc)),
             @"[""1998-04-12 15:26:38+02"",""1998-04-12 17:26:38+02""]",
             "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
             skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
     [Test]
@@ -362,8 +370,7 @@ public class DateTimeTests : TestBase
             },
             """{"[\"1998-04-12 15:26:38+02\",\"1998-04-12 17:26:38+02\"]","[\"1998-04-13 15:26:38+02\",\"1998-04-13 17:26:38+02\"]"}""",
             "tstzrange[]",
-            NpgsqlDbType.TimestampTzRange | NpgsqlDbType.Array,
-            isDefault: false);
+            dataTypeInference: DataTypeInference.Mismatch);
 
     [Test]
     public async Task Tstzmultirange_as_array_of_NpgsqlRange_of_DateTime()
@@ -382,13 +389,12 @@ public class DateTimeTests : TestBase
                     new DateTime(1998, 4, 13, 15, 26, 38, DateTimeKind.Utc)),
             },
             @"{[""1998-04-12 15:26:38+02"",""1998-04-12 17:26:38+02""],[""1998-04-13 15:26:38+02"",""1998-04-13 17:26:38+02""]}",
-            "tstzmultirange",
-            NpgsqlDbType.TimestampTzMultirange);
+            "tstzmultirange");
     }
 
     [Test]
     public Task Cannot_mix_DateTime_Kinds_in_array()
-        => AssertTypeUnsupportedWrite<DateTime[], ArgumentException>([
+        => AssertTypeUnsupportedWrite<DateTime[], InvalidCastException, ArgumentException>([
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local)
         ]);
@@ -396,7 +402,7 @@ public class DateTimeTests : TestBase
 
     [Test]
     public Task Cannot_mix_DateTime_Kinds_in_range()
-        => AssertTypeUnsupportedWrite<NpgsqlRange<DateTime>, ArgumentException>(new NpgsqlRange<DateTime>(
+        => AssertTypeUnsupportedWrite<NpgsqlRange<DateTime>, InvalidCastException, ArgumentException>(new NpgsqlRange<DateTime>(
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local)));
 
@@ -406,7 +412,7 @@ public class DateTimeTests : TestBase
         await using var conn = await OpenConnectionAsync();
         MinimumPgVersion(conn, "14.0", "Multirange types were introduced in PostgreSQL 14");
 
-        await AssertTypeUnsupportedWrite<NpgsqlRange<DateTime>[], ArgumentException>([
+        await AssertTypeUnsupportedWrite<NpgsqlRange<DateTime>[], InvalidCastException, ArgumentException>([
             new NpgsqlRange<DateTime>(
                 new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
                 new DateTime(1998, 4, 12, 15, 26, 38, DateTimeKind.Utc)),
@@ -442,8 +448,8 @@ public class DateTimeTests : TestBase
     {
         var localtimestamp = new NpgsqlParameter { Value = DateTime.Now };
         var unspecifiedtimestamp = new NpgsqlParameter { Value = new DateTime() };
-        Assert.AreEqual(DbType.DateTime2, localtimestamp.DbType);
-        Assert.AreEqual(DbType.DateTime2, unspecifiedtimestamp.DbType);
+        Assert.That(localtimestamp.DbType, Is.EqualTo(DbType.DateTime2));
+        Assert.That(unspecifiedtimestamp.DbType, Is.EqualTo(DbType.DateTime2));
 
         // We don't support any DateTimeOffset other than offset 0 which maps to timestamptz,
         // we might add an exception for offset == DateTimeOffset.Now.Offset (local offset) mapping to timestamp at some point.
@@ -452,8 +458,8 @@ public class DateTimeTests : TestBase
 
         var timestamptz = new NpgsqlParameter { Value = DateTime.UtcNow };
         var dtotimestamptz = new NpgsqlParameter { Value = DateTimeOffset.UtcNow };
-        Assert.AreEqual(DbType.DateTime, timestamptz.DbType);
-        Assert.AreEqual(DbType.DateTime, dtotimestamptz.DbType);
+        Assert.That(timestamptz.DbType, Is.EqualTo(DbType.DateTime));
+        Assert.That(dtotimestamptz.DbType, Is.EqualTo(DbType.DateTime));
     }
 
     [Test]
@@ -461,27 +467,52 @@ public class DateTimeTests : TestBase
     {
         var localtimestamp = new NpgsqlParameter { Value = DateTime.Now };
         var unspecifiedtimestamp = new NpgsqlParameter { Value = new DateTime() };
-        Assert.AreEqual(NpgsqlDbType.Timestamp, localtimestamp.NpgsqlDbType);
-        Assert.AreEqual(NpgsqlDbType.Timestamp, unspecifiedtimestamp.NpgsqlDbType);
+        Assert.That(localtimestamp.NpgsqlDbType, Is.EqualTo(NpgsqlDbType.Timestamp));
+        Assert.That(unspecifiedtimestamp.NpgsqlDbType, Is.EqualTo(NpgsqlDbType.Timestamp));
 
         var timestamptz = new NpgsqlParameter { Value = DateTime.UtcNow };
         var dtotimestamptz = new NpgsqlParameter { Value = DateTimeOffset.UtcNow };
-        Assert.AreEqual(NpgsqlDbType.TimestampTz, timestamptz.NpgsqlDbType);
-        Assert.AreEqual(NpgsqlDbType.TimestampTz, dtotimestamptz.NpgsqlDbType);
+        Assert.That(timestamptz.NpgsqlDbType, Is.EqualTo(NpgsqlDbType.TimestampTz));
+        Assert.That(dtotimestamptz.NpgsqlDbType, Is.EqualTo(NpgsqlDbType.TimestampTz));
     }
 
     [Test]
     public async Task Array_of_nullable_timestamptz()
-        => await AssertType(
+    {
+        await using var datasource = CreateDataSource(csb =>
+        {
+            csb.ArrayNullabilityMode = ArrayNullabilityMode.PerInstance;
+            csb.Timezone = "Europe/Berlin";
+        });
+        await AssertType(datasource,
             new DateTime?[]
             {
                 new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
                 null
             },
             @"{""1998-04-12 15:26:38+02"",NULL}",
-            "timestamp with time zone[]",
-            NpgsqlDbType.TimestampTz | NpgsqlDbType.Array,
-            isDefault: false);
+            "timestamp with time zone[]");
+
+        // Make sure delayed converter resolution works when null precedes a non-null value.
+        // We expect the resolution of null values to not lock in the default type timestamp.
+        // This would cause the subsequent non-null value to fail to convert, as it requires timestamptz.
+        await AssertType(datasource,
+            new DateTime?[]
+            {
+                null,
+                new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc)
+            },
+            @"{NULL,""1998-04-12 15:26:38+02""}",
+            "timestamp with time zone[]");
+
+        await AssertType(datasource,
+            new DateTime?[]
+            {
+                new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
+            },
+            @"{""1998-04-12 15:26:38+02""}",
+            "timestamp with time zone[]", valueTypeEqualsFieldType: false); // we write DateTime?[], but will read DateTime[] from GetValue
+    }
 
     #endregion
 
@@ -501,23 +532,20 @@ public class DateTimeTests : TestBase
 
     [Test, TestCaseSource(nameof(IntervalValues))]
     public Task Interval_as_TimeSpan(TimeSpan timeSpan, string sqlLiteral)
-        => AssertType(timeSpan, sqlLiteral, "interval", NpgsqlDbType.Interval);
+        => AssertType(timeSpan, sqlLiteral, "interval");
 
     [Test]
     public Task Interval_write_as_TimeSpan_truncates_ticks()
         => AssertTypeWrite(
             new TimeSpan(new TimeSpan(2, 3, 4).Ticks + 1),
             "02:03:04",
-            "interval",
-            NpgsqlDbType.Interval);
+            "interval");
 
     [Test]
     public Task Interval_as_NpgsqlInterval()
         => AssertType(
             new NpgsqlInterval(2, 15, 7384005000),
-            "2 mons 15 days 02:03:04.005", "interval",
-            NpgsqlDbType.Interval,
-            isDefaultForReading: false);
+            "2 mons 15 days 02:03:04.005", "interval", valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Interval_with_months_cannot_read_as_TimeSpan()

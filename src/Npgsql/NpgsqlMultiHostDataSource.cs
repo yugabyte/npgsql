@@ -1,15 +1,14 @@
-﻿using Npgsql.Internal;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.Util;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// An <see cref="NpgsqlDataSource" /> which manages connections for multiple hosts, is aware of their states (primary, secondary,
@@ -31,14 +30,13 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
     volatile int _roundRobinIndex = -1;
 
     internal NpgsqlMultiHostDataSource(NpgsqlConnectionStringBuilder settings, NpgsqlDataSourceConfiguration dataSourceConfig)
-        : base(settings, dataSourceConfig)
+        : base(settings, dataSourceConfig, reportMetrics: false)
     {
         var hosts = settings.Host!.Split(',');
         _pools = new NpgsqlDataSource[hosts.Length];
         for (var i = 0; i < hosts.Length; i++)
         {
             var poolSettings = settings.Clone();
-            Debug.Assert(!poolSettings.Multiplexing);
             var host = hosts[i].AsSpan().Trim();
             if (NpgsqlConnectionStringBuilder.TrySplitHostPort(host, out var newHost, out var newPort))
             {
@@ -53,7 +51,7 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
                 : new UnpooledDataSource(poolSettings, dataSourceConfig);
         }
 
-        var targetSessionAttributeValues = Enum.GetValues<TargetSessionAttributes>().ToArray();
+        var targetSessionAttributeValues = Enum.GetValues<TargetSessionAttributes>();
         var highestValue = 0;
         foreach (var value in targetSessionAttributeValues)
             if ((int)value > highestValue)
@@ -219,6 +217,12 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
                     }
                 }
             }
+            catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested && oce.CancellationToken == cancellationToken)
+            {
+                if (connector is not null)
+                    pool.Return(connector);
+                throw;
+            }
             catch (Exception ex)
             {
                 exceptions.Add(ex);
@@ -274,6 +278,12 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
 
                 return connector;
             }
+            catch (OperationCanceledException oce) when (cancellationToken.IsCancellationRequested && oce.CancellationToken == cancellationToken)
+            {
+                if (connector is not null)
+                    pool.Return(connector);
+                throw;
+            }
             catch (Exception ex)
             {
                 exceptions.Add(ex);
@@ -285,6 +295,12 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
         return null;
     }
 
+    internal override bool NeedsRefresh()
+    {
+        return false;
+    }
+    internal override bool Refresh() => throw new NotImplementedException();
+
     internal override async ValueTask<NpgsqlConnector> Get(
         NpgsqlConnection conn,
         NpgsqlTimeout timeout,
@@ -295,7 +311,7 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
 
         var exceptions = new List<Exception>();
 
-        var poolIndex = conn.Settings.LoadBalanceHosts ? GetRoundRobinIndex() : 0;
+        var poolIndex = conn.Settings.LoadBalanceHosts == LoadBalanceHosts.True ? GetRoundRobinIndex() : 0;
 
         var timeoutPerHost = timeout.IsSet ? timeout.CheckAndGetTimeLeft() : TimeSpan.Zero;
         var preferredType = GetTargetSessionAttributes(conn);
@@ -354,11 +370,17 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
         }
     }
 
+    internal override ValueTask<NpgsqlConnector?> OpenNewConnector(NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken,
+        NpgsqlConnectionStringBuilder settings) =>
+        throw new NotImplementedException();
+
     internal override void Return(NpgsqlConnector connector)
         => throw new NpgsqlException("Npgsql bug: a connector was returned to " + nameof(NpgsqlMultiHostDataSource));
 
     internal override bool TryGetIdleConnector([NotNullWhen(true)] out NpgsqlConnector? connector)
         => throw new NpgsqlException("Npgsql bug: trying to get an idle connector from " + nameof(NpgsqlMultiHostDataSource));
+
+    internal override bool TryGetIdleConnector(NpgsqlConnectionStringBuilder originalConnString, out NpgsqlConnector? connector) => throw new NotImplementedException();
 
     internal override ValueTask<NpgsqlConnector?> OpenNewConnector(NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
         => throw new NpgsqlException("Npgsql bug: trying to open a new connector from " + nameof(NpgsqlMultiHostDataSource));
@@ -456,6 +478,6 @@ public sealed class NpgsqlMultiHostDataSource : NpgsqlDataSource
     static TargetSessionAttributes GetTargetSessionAttributes(NpgsqlConnection connection)
         => connection.Settings.TargetSessionAttributesParsed ??
            (PostgresEnvironment.TargetSessionAttributes is { } s
-               ? NpgsqlConnectionStringBuilder.ParseTargetSessionAttributes(s)
+               ? NpgsqlConnectionStringBuilder.ParseTargetSessionAttributes(s.ToLowerInvariant())
                : TargetSessionAttributes.Any);
 }

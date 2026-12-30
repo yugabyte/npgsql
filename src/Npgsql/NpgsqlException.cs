@@ -1,10 +1,10 @@
-﻿using System;
+using System;
 using System.Data.Common;
 using System.IO;
 using System.Net.Sockets;
 using System.Runtime.Serialization;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// The exception that is thrown when server-related issues occur.
@@ -46,6 +46,7 @@ public class NpgsqlException : DbException
         => InnerException is IOException or SocketException or TimeoutException or NpgsqlException { IsTransient: true };
 
     /// <inheritdoc cref="DbException.BatchCommand"/>
+    /// <remarks>This property is <c>null</c> unless <see cref="NpgsqlConnectionStringBuilder.IncludeFailedBatchedCommand"/> in connection string is set to <c>true</c>.</remarks>
     public new NpgsqlBatchCommand? BatchCommand { get; set; }
 
     /// <inheritdoc/>

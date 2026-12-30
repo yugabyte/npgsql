@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 partial class NpgsqlConnector
 {
@@ -394,6 +394,19 @@ partial class NpgsqlConnector
 
         WriteBuffer.WriteInt32(len);
         WriteBuffer.WriteInt32(80877103);
+    }
+
+    internal void WriteGSSEncryptRequest()
+    {
+        const int len = sizeof(int) +  // Length
+                        sizeof(int);   // GSSEnc request code
+
+        WriteBuffer.StartMessage(len);
+        if (WriteBuffer.WriteSpaceLeft < len)
+            Flush(false).GetAwaiter().GetResult();
+
+        WriteBuffer.WriteInt32(len);
+        WriteBuffer.WriteInt32(80877104);
     }
 
     internal void WriteStartup(Dictionary<string, string> parameters)

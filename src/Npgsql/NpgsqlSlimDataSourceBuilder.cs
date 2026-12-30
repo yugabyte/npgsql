@@ -8,14 +8,14 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.Internal.ResolverFactories;
-using Npgsql.NameTranslation;
-using Npgsql.Properties;
-using Npgsql.TypeMapping;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.ResolverFactories;
+using YBNpgsql.NameTranslation;
+using YBNpgsql.Properties;
+using YBNpgsql.TypeMapping;
+using YBNpgsqlTypes;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Provides a simple API for configuring and creating an <see cref="NpgsqlDataSource" />, from which database connections can be obtained.
@@ -48,6 +48,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     Func<NpgsqlConnectionStringBuilder, CancellationToken, ValueTask<string>>? _periodicPasswordProvider;
     TimeSpan _periodicPasswordSuccessRefreshInterval, _periodicPasswordFailureRefreshInterval;
 
+    List<DbTypeResolverFactory>? _dbTypeResolverFactories;
     PgTypeInfoResolverChainBuilder _resolverChainBuilder = new(); // mutable struct, don't make readonly.
 
     readonly UserTypeMapper _userTypeMapper;
@@ -60,7 +61,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     internal Action<NpgsqlSlimDataSourceBuilder> ConfigureDefaultFactories { get; set; }
 
     /// <summary>
-    /// A connection string builder that can be used to configured the connection string on the builder.
+    /// A connection string builder that can be used to configure the connection string on the builder.
     /// </summary>
     public NpgsqlConnectionStringBuilder ConnectionStringBuilder { get; }
 
@@ -209,7 +210,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     /// <param name="sslClientAuthenticationOptionsCallback">The callback to customize SslStream's authentication options.</param>
     /// <remarks>
     /// <para>
-    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions?view=net-8.0"/>.
+    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions"/>.
     /// </para>
     /// </remarks>
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
@@ -252,8 +253,18 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
     public NpgsqlSlimDataSourceBuilder UseRootCertificate(X509Certificate2? rootCertificate)
         => rootCertificate is null
-            ? UseRootCertificateCallback(null)
+            ? UseRootCertificatesCallback((Func<X509Certificate2Collection>?)null)
             : UseRootCertificateCallback(() => rootCertificate);
+
+    /// <summary>
+    /// Sets the <see cref="X509Certificate2Collection" /> that will be used validate SSL certificate, received from the server.
+    /// </summary>
+    /// <param name="rootCertificates">The CA certificates.</param>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    public NpgsqlSlimDataSourceBuilder UseRootCertificates(X509Certificate2Collection? rootCertificates)
+        => rootCertificates is null
+            ? UseRootCertificatesCallback((Func<X509Certificate2Collection>?)null)
+            : UseRootCertificatesCallback(() => rootCertificates);
 
     /// <summary>
     /// Specifies a callback that will be used to validate SSL certificate, received from the server.
@@ -268,7 +279,27 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
     public NpgsqlSlimDataSourceBuilder UseRootCertificateCallback(Func<X509Certificate2>? rootCertificateCallback)
     {
-        _transportSecurityHandler.RootCertificateCallback = rootCertificateCallback;
+        _transportSecurityHandler.RootCertificatesCallback = () => rootCertificateCallback is not null
+            ? new X509Certificate2Collection(rootCertificateCallback())
+            : null;
+
+        return this;
+    }
+
+    /// <summary>
+    /// Specifies a callback that will be used to validate SSL certificate, received from the server.
+    /// </summary>
+    /// <param name="rootCertificateCallback">The callback to get CA certificates.</param>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    /// <remarks>
+    /// This overload, which accepts a callback, is suitable for scenarios where the certificate rotates
+    /// and might change during the lifetime of the application.
+    /// When that's not the case, use the overload which directly accepts the certificate.
+    /// </remarks>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    public NpgsqlSlimDataSourceBuilder UseRootCertificatesCallback(Func<X509Certificate2Collection>? rootCertificateCallback)
+    {
+        _transportSecurityHandler.RootCertificatesCallback = rootCertificateCallback;
 
         return this;
     }
@@ -502,7 +533,13 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
         => _userTypeMapper.UnmapComposite(clrType, pgName, nameTranslator);
 
     /// <inheritdoc />
-    public void AddTypeInfoResolverFactory(PgTypeInfoResolverFactory factory) => _resolverChainBuilder.PrependResolverFactory(factory);
+    void INpgsqlTypeMapper.AddDbTypeResolverFactory(DbTypeResolverFactory factory)
+        => (_dbTypeResolverFactories ??= new()).Add(factory);
+
+    /// <inheritdoc />
+    [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
+    public void AddTypeInfoResolverFactory(PgTypeInfoResolverFactory factory)
+        => _resolverChainBuilder.PrependResolverFactory(factory);
 
     /// <inheritdoc />
     void INpgsqlTypeMapper.Reset() => _resolverChainBuilder.Clear();
@@ -589,6 +626,16 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     }
 
     /// <summary>
+    /// Sets up mappings for the PostgreSQL <c>cube</c> extension type.
+    /// </summary>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    public NpgsqlSlimDataSourceBuilder EnableCube()
+    {
+        AddTypeInfoResolverFactory(new CubeTypeInfoResolverFactory());
+        return this;
+    }
+
+    /// <summary>
     /// Sets up mappings for extra conversions from PostgreSQL to .NET types.
     /// </summary>
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
@@ -610,7 +657,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     }
 
     /// <summary>
-    /// Enables the possibility to use GSS/SSPI authentication for connections to PostgreSQL. This does not guarantee that it will
+    /// Enables the possibility to use GSS/SSPI authentication and encryption for connections to PostgreSQL. This does not guarantee that it will
     /// actually be used; see <see href="https://www.npgsql.org/doc/security.html"/> for more details.
     /// </summary>
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
@@ -742,20 +789,29 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     /// </summary>
     public NpgsqlDataSource Build()
     {
+        ConnectionStringBuilder.PostProcessAndValidate();
         var (connectionStringBuilder, config) = PrepareConfiguration();
 
-        if (ConnectionStringBuilder.Host!.Contains(','))
+        if (ConnectionStringBuilder.LoadBalanceHosts != LoadBalanceHosts.False && ConnectionStringBuilder.TopologyKeys != null)
+        {
+            return new TopologyAwareDataSource(ConnectionStringBuilder, config);
+        }
+
+        if (ConnectionStringBuilder.LoadBalanceHosts != LoadBalanceHosts.False)
+        {
+            return new ClusterAwareDataSource(ConnectionStringBuilder, config, true);
+        }
+
+        if (ConnectionStringBuilder.Host!.Contains(","))
         {
             ValidateMultiHost();
 
             return new NpgsqlMultiHostDataSource(connectionStringBuilder, config);
         }
 
-        return ConnectionStringBuilder.Multiplexing
-            ? new MultiplexingDataSource(connectionStringBuilder, config)
-            : ConnectionStringBuilder.Pooling
-                ? new PoolingDataSource(connectionStringBuilder, config)
-                : new UnpooledDataSource(connectionStringBuilder, config);
+        return ConnectionStringBuilder.Pooling
+            ? new PoolingDataSource(connectionStringBuilder, config)
+            : new UnpooledDataSource(connectionStringBuilder, config);
     }
 
     /// <summary>
@@ -763,6 +819,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
     /// </summary>
     public NpgsqlMultiHostDataSource BuildMultiHost()
     {
+        ConnectionStringBuilder.PostProcessAndValidate();
         var (connectionStringBuilder, config) = PrepareConfiguration();
 
         ValidateMultiHost();
@@ -770,9 +827,9 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
         return new(connectionStringBuilder, config);
     }
 
-    (NpgsqlConnectionStringBuilder, NpgsqlDataSourceConfiguration) PrepareConfiguration()
+    // Used in testing.
+    internal (NpgsqlConnectionStringBuilder, NpgsqlDataSourceConfiguration) PrepareConfiguration()
     {
-        ConnectionStringBuilder.PostProcessAndValidate();
         var connectionStringBuilder = ConnectionStringBuilder.Clone();
 
         var sslClientAuthenticationOptionsCallback = _sslClientAuthenticationOptionsCallback;
@@ -810,7 +867,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
         }
 
         if ((_passwordProvider is not null || _periodicPasswordProvider is not null) &&
-            (ConnectionStringBuilder.Password is not null || ConnectionStringBuilder.Passfile is not null))
+            (connectionStringBuilder.Password is not null || connectionStringBuilder.Passfile is not null))
         {
             throw new NotSupportedException(NpgsqlStrings.CannotSetBothPasswordProviderAndPassword);
         }
@@ -847,6 +904,7 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
             _periodicPasswordSuccessRefreshInterval,
             _periodicPasswordFailureRefreshInterval,
             _resolverChainBuilder.Build(ConfigureResolverChain),
+            _dbTypeResolverFactories ?? [],
             DefaultNameTranslator,
             _connectionInitializer,
             _connectionInitializerAsync,
@@ -855,10 +913,6 @@ public sealed class NpgsqlSlimDataSourceBuilder : INpgsqlTypeMapper
 
     void ValidateMultiHost()
     {
-        if (ConnectionStringBuilder.TargetSessionAttributes is not null)
-            throw new InvalidOperationException(NpgsqlStrings.CannotSpecifyTargetSessionAttributes);
-        if (ConnectionStringBuilder.Multiplexing)
-            throw new NotSupportedException("Multiplexing is not supported with multiple hosts");
         if (ConnectionStringBuilder.ReplicationMode != ReplicationMode.Off)
             throw new NotSupportedException("Replication is not supported with multiple hosts");
     }

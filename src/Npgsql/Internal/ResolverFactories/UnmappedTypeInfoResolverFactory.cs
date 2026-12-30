@@ -2,12 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using Npgsql.Internal.Converters;
-using Npgsql.Internal.Postgres;
-using Npgsql.PostgresTypes;
-using NpgsqlTypes;
+using YBNpgsql.Internal.Converters;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.PostgresTypes;
+using YBNpgsqlTypes;
 
-namespace Npgsql.Internal.ResolverFactories;
+namespace YBNpgsql.Internal.ResolverFactories;
 
 [RequiresUnreferencedCode("The use of unmapped enums, ranges or multiranges requires reflection usage which is incompatible with trimming.")]
 [RequiresDynamicCode("The use of unmapped enums, ranges or multiranges requires dynamic code usage which is incompatible with NativeAOT.")]
@@ -45,9 +45,11 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
                         labelToEnum[enumName] = enumValue;
                     }
 
-                    return mapping.CreateInfo(options, (PgConverter)Activator.CreateInstance(typeof(EnumConverter<>).MakeGenericType(mapping.Type),
-                        enumToLabel, labelToEnum,
-                        options.TextEncoding)!);
+                    // EnumConverter is format-agnostic — register the same instance for both binary and
+                    // text so historical text-format binding paths continue to work.
+                    var converter = (PgConverter)Activator.CreateInstance(typeof(EnumConverter<>).MakeGenericType(mapping.Type),
+                        enumToLabel, labelToEnum)!;
+                    return mapping.CreateInfo(options, converter, converter);
                 });
         }
     }
@@ -58,7 +60,7 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
     {
         protected override DynamicMappingCollection? GetMappings(Type? type, DataTypeName dataTypeName, PgSerializerOptions options)
             => type is not null && IsArrayLikeType(type, out var elementType) && IsArrayDataTypeName(dataTypeName, options, out var elementDataTypeName)
-                ? base.GetMappings(elementType, elementDataTypeName, options)?.AddArrayMapping(elementType, elementDataTypeName)
+                ? base.GetMappings(elementType, elementDataTypeName, options)?.AddArrayMapping(Nullable.GetUnderlyingType(elementType) ?? elementType, elementDataTypeName)
                 : null;
     }
 
@@ -80,24 +82,26 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 matchedType is null ? null : matchedType == typeof(object) ? matchedType : matchedType.GetGenericArguments()[0],
                 options.ToCanonicalTypeId(rangeType.Subtype.GetRepresentationalType()));
 
-            // We have no generic RangeConverterResolver so we would not know how to compose a range mapping for such infos.
+            // We have no generic range-specific PgConcreteTypeInfoProvider so we would not know how to compose a range mapping for provider-backed sub-infos.
             // See https://github.com/npgsql/npgsql/issues/5268
-            if (subInfo is not { IsResolverInfo: false })
+            if (subInfo is not PgConcreteTypeInfo)
                 return null;
 
-            subInfo = subInfo.ToNonBoxing();
+            subInfo = subInfo.ToExactTypeInfo();
+            var subConcrete = (PgConcreteTypeInfo)subInfo;
 
             var converterType = typeof(NpgsqlRange<>).MakeGenericType(subInfo.Type);
 
             return CreateCollection().AddMapping(matchedType ?? converterType, dataTypeName,
                 (options, mapping, _) =>
-                    new PgTypeInfo(
+                    PgConcreteTypeInfo.Create(
                         options,
                         (PgConverter)Activator.CreateInstance(typeof(RangeConverter<>).MakeGenericType(subInfo.Type),
-                            subInfo.GetResolution().Converter)!,
+                            ((PgConcreteTypeInfo)subInfo).GetConverter(DataFormat.Binary))!,
                         new DataTypeName(mapping.DataTypeName),
-                        unboxedType: matchedType is not null && matchedType != converterType ? converterType : null
-                    ) { PreferredFormat = subInfo.PreferredFormat, SupportsWriting = subInfo.SupportsWriting },
+                        requestedType: matchedType,
+                        preferredFormat: subConcrete.PreferredFormat,
+                        supportsWriting: subConcrete.SupportsWriting),
                 mapping => mapping with { MatchRequirement = MatchRequirement.DataTypeName });
         }
     }
@@ -114,7 +118,12 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 return null;
 
             var mappings = base.GetMappings(elementType, elementDataTypeName, options);
+
             elementType ??= mappings?.Find(null, elementDataTypeName, options)?.Type; // Try to get the default mapping.
+
+            if (elementType is not null && Nullable.GetUnderlyingType(elementType) is { } underlyingType)
+                elementType = underlyingType;
+
             return elementType is null ? null : mappings?.AddArrayMapping(elementType, elementDataTypeName);
         }
     }
@@ -134,24 +143,26 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
 
             var subInfo = options.GetTypeInfoInternal(type is null ? null : elementType ?? typeof(object), options.ToCanonicalTypeId(multirangeType.Subrange));
 
-            // We have no generic MultirangeConverterResolver so we would not know how to compose a range mapping for such infos.
+            // We have no generic multirange-specific PgConcreteTypeInfoProvider so we would not know how to compose a multirange mapping for provider-backed sub-infos.
             // See https://github.com/npgsql/npgsql/issues/5268
-            if (subInfo is not { IsResolverInfo: false })
+            if (subInfo is not PgConcreteTypeInfo)
                 return null;
 
-            subInfo = subInfo.ToNonBoxing();
+            subInfo = subInfo.ToExactTypeInfo();
+            var subConcrete = (PgConcreteTypeInfo)subInfo;
 
             var converterType = subInfo.Type.MakeArrayType();
 
             return CreateCollection().AddMapping(type ?? converterType, dataTypeName,
                 (options, mapping, _) =>
-                    new PgTypeInfo(
+                    PgConcreteTypeInfo.Create(
                         options,
                         (PgConverter)Activator.CreateInstance(typeof(MultirangeConverter<,>).MakeGenericType(converterType, subInfo.Type),
-                            subInfo.GetResolution().Converter)!,
+                            ((PgConcreteTypeInfo)subInfo).GetConverter(DataFormat.Binary))!,
                         new DataTypeName(mapping.DataTypeName),
-                        unboxedType: type is not null && type != converterType ? converterType : null
-                    ) { PreferredFormat = subInfo.PreferredFormat, SupportsWriting = subInfo.SupportsWriting },
+                        requestedType: type,
+                        preferredFormat: subConcrete.PreferredFormat,
+                        supportsWriting: subConcrete.SupportsWriting),
                 mapping => mapping with { MatchRequirement = MatchRequirement.DataTypeName });
         }
     }
@@ -168,7 +179,12 @@ sealed class UnmappedTypeInfoResolverFactory : PgTypeInfoResolverFactory
                 return null;
 
             var mappings = base.GetMappings(elementType, elementDataTypeName, options);
+
             elementType ??= mappings?.Find(null, elementDataTypeName, options)?.Type; // Try to get the default mapping.
+
+            if (elementType is not null && Nullable.GetUnderlyingType(elementType) is { } underlyingType)
+                elementType = underlyingType;
+
             return elementType is null ? null : mappings?.AddArrayMapping(elementType, elementDataTypeName);
         }
     }

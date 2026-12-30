@@ -8,12 +8,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.Internal.ResolverFactories;
-using Npgsql.Properties;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.ResolverFactories;
+using YBNpgsql.Properties;
+using YBNpgsql.Util;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <inheritdoc />
 public abstract class NpgsqlDataSource : DbDataSource
@@ -22,21 +22,31 @@ public abstract class NpgsqlDataSource : DbDataSource
     public override string ConnectionString { get; }
 
     /// <summary>
-    /// Contains the connection string returned to the user from <see cref="NpgsqlConnection.ConnectionString"/>
-    /// after the connection has been opened. Does not contain the password unless Persist Security Info=true.
+    /// The settings of this data source. Unlike <see cref="ConnectionString"/>, which <see cref="NpgsqlConnection.ConnectionString"/>
+    /// returns to the user, they contain the password even if Persist Security Info is false.
     /// </summary>
-    internal NpgsqlConnectionStringBuilder Settings { get; }
+    internal NpgsqlConnectionStringBuilder Settings { get; set; }
 
     internal NpgsqlDataSourceConfiguration Configuration { get; }
     internal NpgsqlLoggingConfiguration LoggingConfiguration { get; }
 
     readonly PgTypeInfoResolverChain _resolverChain;
-    internal PgSerializerOptions SerializerOptions { get; private set; } = null!; // Initialized at bootstrapping
+    readonly IEnumerable<DbTypeResolverFactory> _dbTypeResolverFactories;
 
-    /// <summary>
-    /// Information about PostgreSQL and PostgreSQL-like databases (e.g. type definitions, capabilities...).
-    /// </summary>
-    internal NpgsqlDatabaseInfo DatabaseInfo { get; private set; } = null!; // Initialized at bootstrapping
+    internal ReloadableState CurrentReloadableState = null!; // Initialized during bootstrapping.
+
+    // Initialized at bootstrapping
+    internal sealed class ReloadableState(NpgsqlDatabaseInfo databaseInfo, PgSerializerOptions serializerOptions, IDbTypeResolver? dbTypeResolver)
+    {
+        /// <summary>
+        /// Information about PostgreSQL and PostgreSQL-like databases (e.g. type definitions, capabilities...).
+        /// </summary>
+        public NpgsqlDatabaseInfo DatabaseInfo { get; } = databaseInfo;
+
+        public PgSerializerOptions SerializerOptions { get; } = serializerOptions;
+
+        public IDbTypeResolver? DbTypeResolver { get; } = dbTypeResolver;
+    }
 
     internal TransportSecurityHandler TransportSecurityHandler { get; }
 
@@ -81,16 +91,10 @@ public abstract class NpgsqlDataSource : DbDataSource
     readonly SemaphoreSlim _setupMappingsSemaphore = new(1);
 
     readonly INpgsqlNameTranslator _defaultNameTranslator;
+    readonly IDisposable? _eventSourceEvents;
 
-    internal NpgsqlDataSource(
-        NpgsqlConnectionStringBuilder settings,
-        NpgsqlDataSourceConfiguration dataSourceConfig)
+    internal NpgsqlDataSource(NpgsqlConnectionStringBuilder settings, NpgsqlDataSourceConfiguration dataSourceConfig, bool reportMetrics)
     {
-        Settings = settings;
-        ConnectionString = settings.PersistSecurityInfo
-            ? settings.ToString()
-            : settings.ToStringWithoutPassword();
-
         Configuration = dataSourceConfig;
 
         (var name,
@@ -105,7 +109,8 @@ public abstract class NpgsqlDataSource : DbDataSource
                 _periodicPasswordProvider,
                 _periodicPasswordSuccessRefreshInterval,
                 _periodicPasswordFailureRefreshInterval,
-                var resolverChain,
+                _resolverChain,
+                _dbTypeResolverFactories,
                 _defaultNameTranslator,
                 ConnectionInitializer,
                 ConnectionInitializerAsync,
@@ -115,7 +120,21 @@ public abstract class NpgsqlDataSource : DbDataSource
 
         Debug.Assert(_passwordProvider is null || _passwordProviderAsync is not null);
 
-        _resolverChain = resolverChain;
+        Settings = settings;
+
+        if (settings.PersistSecurityInfo)
+        {
+            ConnectionString = settings.ToString();
+
+            // The data source name is reported in tracing/metrics, so avoid leaking the password through there.
+            Name = name ?? settings.ApplicationName ?? settings.ToStringWithoutPassword();
+        }
+        else
+        {
+            ConnectionString = settings.ToStringWithoutPassword();
+            Name = name ?? settings.ApplicationName ?? ConnectionString;
+        }
+
         _password = settings.Password;
 
         if (_periodicPasswordSuccessRefreshInterval != default)
@@ -124,15 +143,28 @@ public abstract class NpgsqlDataSource : DbDataSource
 
             _timerPasswordProviderCancellationTokenSource = new();
 
-            // Create the timer, but don't start it; the manual run below will will schedule the first refresh.
-            _periodicPasswordProviderTimer = new Timer(state => _ = RefreshPassword(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            // Create the timer, but don't start it; the manual run below will schedule the first refresh.
+            using (ExecutionContext.SuppressFlow()) // Don't capture the current ExecutionContext and its AsyncLocals onto the timer causing them to live forever
+                _periodicPasswordProviderTimer = new Timer(state => _ = RefreshPassword(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             // Trigger the first refresh attempt right now, outside the timer; this allows us to capture the Task so it can be observed
             // in GetPasswordAsync.
             _passwordRefreshTask = Task.Run(RefreshPassword);
         }
 
-        Name = name ?? ConnectionString;
-        MetricsReporter = new MetricsReporter(this);
+        // TODO this needs a rework, but for now we just avoid tracking multi-host data sources directly.
+        if (reportMetrics)
+        {
+            MetricsReporter = new MetricsReporter(this);
+            if (!NpgsqlEventSource.Log.TryTrackDataSource(Name, this, out _eventSourceEvents))
+                _connectionLogger.LogDebug("NpgsqlEventSource could not start tracking a DataSource, " +
+                                           "this can happen if more than one data source uses the same connection string.");
+        }
+        else
+        {
+            // This is not accessed anywhere currently for multi-host data sources.
+            // Connectors which handle the metrics always access their nonpooling/pooling data source instead.
+            MetricsReporter = null!;
+        }
     }
 
     /// <inheritdoc cref="DbDataSource.CreateConnection" />
@@ -271,27 +303,31 @@ public abstract class NpgsqlDataSource : DbDataSource
 
             // The type loading below will need to send queries to the database, and that depends on a type mapper being set up (even if its
             // empty). So we set up a minimal version here, and then later inject the actual DatabaseInfo.
-            connector.SerializerOptions =
-                new(PostgresMinimalDatabaseInfo.DefaultTypeCatalog)
+            connector.ReloadableState = new(
+                databaseInfo: PostgresMinimalDatabaseInfo.DefaultTypeCatalog,
+                serializerOptions: new(PostgresMinimalDatabaseInfo.DefaultTypeCatalog, textEncoding: connector.TextEncoding)
                 {
-                    TextEncoding = connector.TextEncoding,
                     TypeInfoResolver = AdoTypeInfoResolverFactory.Instance.CreateResolver(),
-                };
+                },
+                dbTypeResolver: null);
 
-            NpgsqlDatabaseInfo databaseInfo;
+            var databaseInfo = await NpgsqlDatabaseInfo.Load(connector, timeout, async, cancellationToken).ConfigureAwait(false);
 
-            using (connector.StartUserAction(ConnectorState.Executing, cancellationToken))
-                databaseInfo = await NpgsqlDatabaseInfo.Load(connector, timeout, async).ConfigureAwait(false);
+            var serializerOptions = new PgSerializerOptions(databaseInfo, _resolverChain, CreateTimeZoneProvider(connector.Timezone), textEncoding: connector.TextEncoding)
+            {
+                ArrayNullabilityMode = Settings.ArrayNullabilityMode,
+                EnableDateTimeInfinityConversions = !Statics.DisableDateTimeInfinityConversions,
+                DefaultNameTranslator = _defaultNameTranslator
+            };
 
-            connector.DatabaseInfo = DatabaseInfo = databaseInfo;
-            connector.SerializerOptions = SerializerOptions =
-                new(databaseInfo, _resolverChain, CreateTimeZoneProvider(connector.Timezone))
-                {
-                    ArrayNullabilityMode = Settings.ArrayNullabilityMode,
-                    EnableDateTimeInfinityConversions = !Statics.DisableDateTimeInfinityConversions,
-                    TextEncoding = connector.TextEncoding,
-                    DefaultNameTranslator = _defaultNameTranslator
-                };
+            var resolvers = new List<IDbTypeResolver>();
+            foreach (var dbTypeResolverFactory in _dbTypeResolverFactories)
+                resolvers.Add(dbTypeResolverFactory.CreateDbTypeResolver(databaseInfo));
+
+            connector.ReloadableState = CurrentReloadableState = new ReloadableState(
+                databaseInfo: databaseInfo,
+                serializerOptions: serializerOptions,
+                dbTypeResolver: new ChainDbTypeResolver(resolvers));
 
             IsBootstrapped = true;
         }
@@ -387,13 +423,23 @@ public abstract class NpgsqlDataSource : DbDataSource
 
     #endregion Password management
 
+    internal abstract bool NeedsRefresh();
+
+    internal abstract bool Refresh();
+
     internal abstract ValueTask<NpgsqlConnector> Get(
         NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken);
 
     internal abstract bool TryGetIdleConnector([NotNullWhen(true)] out NpgsqlConnector? connector);
 
+    internal abstract bool TryGetIdleConnector(NpgsqlConnectionStringBuilder originalConnString, out NpgsqlConnector? connector);
+
+
     internal abstract ValueTask<NpgsqlConnector?> OpenNewConnector(
         NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken);
+
+    internal abstract ValueTask<NpgsqlConnector?> OpenNewConnector(
+        NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken, NpgsqlConnectionStringBuilder settings);
 
     internal abstract void Return(NpgsqlConnector connector);
 
@@ -423,7 +469,7 @@ public abstract class NpgsqlDataSource : DbDataSource
         var databaseStateInfo = _databaseStateInfo;
 
         if (!ignoreTimeStamp && timeStamp <= databaseStateInfo.TimeStamp)
-            return _databaseStateInfo.State;
+            return databaseStateInfo.State;
 
         _databaseStateInfo = new(newState, new NpgsqlTimeout(stateExpiration), timeStamp);
 
@@ -497,8 +543,15 @@ public abstract class NpgsqlDataSource : DbDataSource
         }
 
         _periodicPasswordProviderTimer?.Dispose();
-        _setupMappingsSemaphore.Dispose();
-        MetricsReporter.Dispose();
+        if (MetricsReporter is not null)
+        {
+            MetricsReporter.Dispose();
+            _eventSourceEvents?.Dispose();
+        }
+
+        // We do not dispose _setupMappingsSemaphore explicitly, leaving it to finalizer
+        // Due to possible concurrent access, which might lead to deadlock
+        // See issue #6115
 
         Clear();
     }
@@ -525,8 +578,14 @@ public abstract class NpgsqlDataSource : DbDataSource
         if (_periodicPasswordProviderTimer is not null)
             await _periodicPasswordProviderTimer.DisposeAsync().ConfigureAwait(false);
 
-        _setupMappingsSemaphore.Dispose();
-        MetricsReporter.Dispose();
+        if (MetricsReporter is not null)
+        {
+            MetricsReporter.Dispose();
+            _eventSourceEvents?.Dispose();
+        }
+        // We do not dispose _setupMappingsSemaphore explicitly, leaving it to finalizer
+        // Due to possible concurrent access, which might lead to deadlock
+        // See issue #6115
 
         // TODO: async Clear, #4499
         Clear();
@@ -546,4 +605,5 @@ public abstract class NpgsqlDataSource : DbDataSource
 
         public DatabaseStateInfo() : this(default, default, default) { }
     }
+
 }

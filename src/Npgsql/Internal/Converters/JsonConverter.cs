@@ -9,22 +9,20 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
 {
     readonly bool _jsonb;
-    readonly Encoding _textEncoding;
     readonly JsonTypeInfo _jsonTypeInfo;
     readonly JsonTypeInfo<object?>? _objectTypeInfo;
 
-    public JsonConverter(bool jsonb, Encoding textEncoding, JsonSerializerOptions serializerOptions)
+    public JsonConverter(bool jsonb, JsonSerializerOptions serializerOptions)
     {
         if (serializerOptions.TypeInfoResolver is null)
             throw new InvalidOperationException("System.Text.Json serialization requires a type info resolver, make sure to set-it up beforehand.");
 
         _jsonb = jsonb;
-        _textEncoding = textEncoding;
         _jsonTypeInfo = typeof(TBase) != typeof(object) && typeof(T) != typeof(TBase)
             ? (JsonTypeInfo<TBase>)serializerOptions.GetTypeInfo(typeof(TBase))
             : (JsonTypeInfo<T>)serializerOptions.GetTypeInfo(typeof(T));
@@ -41,11 +39,12 @@ sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
 
     async ValueTask<T?> Read(bool async, PgReader reader, CancellationToken cancellationToken)
     {
+        var textEncoding = reader.ConversionContext.TextEncoding;
         if (_jsonb && reader.ShouldBuffer(sizeof(byte)))
             await reader.Buffer(async, sizeof(byte), cancellationToken).ConfigureAwait(false);
 
         // We always fall back to buffers on older targets due to the absence of transcoding stream.
-        if (JsonConverter.TryReadStream(_jsonb, _textEncoding, reader, out var byteCount, out var stream))
+        if (JsonConverter.TryReadStream(_jsonb, textEncoding, reader, out var byteCount, out var stream))
         {
             using var _ = stream;
             return _jsonTypeInfo switch
@@ -65,7 +64,7 @@ sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
             };
         }
 
-        var (rentedChars, rentedBytes) = await JsonConverter.ReadRentedBuffer(async, _textEncoding, byteCount, reader, cancellationToken).ConfigureAwait(false);
+        var (rentedChars, rentedBytes) = await JsonConverter.ReadRentedBuffer(async, textEncoding, byteCount, reader, cancellationToken).ConfigureAwait(false);
         var result = _jsonTypeInfo switch
         {
             JsonTypeInfo<JsonDocument> => (T)(object)JsonDocument.Parse(rentedChars.AsMemory()),
@@ -80,8 +79,9 @@ sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
         return result;
     }
 
-    public override Size GetSize(SizeContext context, T? value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, T? value, ref object? writeState)
     {
+        var textEncoding = context.ConversionContext.TextEncoding;
         var capacity = 0;
         if (typeof(T) == typeof(JsonDocument))
             capacity = ((JsonDocument?)(object?)value)?.RootElement.GetRawText().Length ?? 0;
@@ -93,7 +93,7 @@ sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
         else
             JsonSerializer.Serialize(stream, value, _objectTypeInfo);
 
-        return JsonConverter.GetSizeCore(_jsonb, stream, _textEncoding, ref writeState);
+        return JsonConverter.BindValueCore(_jsonb, stream, textEncoding, ref writeState);
     }
 
     public override void Write(PgWriter writer, T? value)
@@ -107,8 +107,8 @@ sealed class JsonConverter<T, TBase> : PgStreamingConverter<T?> where T: TBase?
 static class JsonConverter
 {
     public const byte JsonbProtocolVersion = 1;
-    // We pick a value that is the largest multiple of 4096 that is still smaller than the large object heap threshold (85K).
-    const int StreamingThreshold = 81920;
+    // Largest value that is a power of 2 and a multiple of 4096 while staying under the large object heap threshold (85K).
+    const int StreamingThreshold = 65536;
 
     public static bool TryReadStream(bool jsonb, Encoding encoding, PgReader reader, out int byteCount, [NotNullWhen(true)]out Stream? stream)
     {
@@ -154,7 +154,7 @@ static class JsonConverter
         return (new(chars, 0, charCount), rentedBuffer);
     }
 
-    public static Size GetSizeCore(bool jsonb, MemoryStream stream, Encoding encoding, ref object? writeState)
+    public static Size BindValueCore(bool jsonb, MemoryStream stream, Encoding encoding, ref object? writeState)
     {
         if (encoding.CodePage == Encoding.UTF8.CodePage)
         {

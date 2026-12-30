@@ -1,20 +1,17 @@
 using System;
-using Npgsql.Properties;
+using YBNpgsql.Properties;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class DateOnlyDateConverter(bool dateTimeInfinityConversions) : PgBufferedConverter<DateOnly>
 {
     static readonly DateOnly BaseValue = new(2000, 1, 1);
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(int)) };
 
-    protected override DateOnly ReadCore(PgReader reader)
+    public override DateOnly Read(PgReader reader)
         => reader.ReadInt32() switch
         {
             int.MaxValue => dateTimeInfinityConversions
@@ -26,7 +23,7 @@ sealed class DateOnlyDateConverter(bool dateTimeInfinityConversions) : PgBuffere
             var value => BaseValue.AddDays(value)
         };
 
-    protected override void WriteCore(PgWriter writer, DateOnly value)
+    public override void Write(PgWriter writer, DateOnly value)
     {
         if (dateTimeInfinityConversions)
         {
@@ -51,13 +48,10 @@ sealed class DateTimeDateConverter(bool dateTimeInfinityConversions) : PgBuffere
 {
     static readonly DateTime BaseValue = new(2000, 1, 1, 0, 0, 0);
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(int)) };
 
-    protected override DateTime ReadCore(PgReader reader)
+    public override DateTime Read(PgReader reader)
         => reader.ReadInt32() switch
         {
             int.MaxValue => dateTimeInfinityConversions
@@ -69,7 +63,7 @@ sealed class DateTimeDateConverter(bool dateTimeInfinityConversions) : PgBuffere
             var value => BaseValue + TimeSpan.FromDays(value)
         };
 
-    protected override void WriteCore(PgWriter writer, DateTime value)
+    public override void Write(PgWriter writer, DateTime value)
     {
         if (dateTimeInfinityConversions)
         {

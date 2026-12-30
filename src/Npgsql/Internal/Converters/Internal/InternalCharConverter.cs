@@ -2,16 +2,13 @@ using System;
 using System.Numerics;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class InternalCharConverter<T> : PgBufferedConverter<T> where T : INumberBase<T>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(byte));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(byte)) };
 
-    protected override T ReadCore(PgReader reader) => T.CreateChecked(reader.ReadByte());
-    protected override void WriteCore(PgWriter writer, T value) => writer.WriteByte(byte.CreateChecked(value));
+    public override T Read(PgReader reader) => T.CreateChecked(reader.ReadByte());
+    public override void Write(PgWriter writer, T value) => writer.WriteByte(byte.CreateChecked(value));
 }

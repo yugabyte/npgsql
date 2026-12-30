@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
-using Npgsql.Internal.Converters;
-using Npgsql.Internal.Postgres;
-using Npgsql.Util;
-using NpgsqlTypes;
-using static Npgsql.Internal.PgConverterFactory;
+using YBNpgsql.Internal.Converters;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Util;
+using YBNpgsqlTypes;
+using static YBNpgsql.Internal.PgConverterFactory;
 
-namespace Npgsql.Internal.ResolverFactories;
+namespace YBNpgsql.Internal.ResolverFactories;
 
 sealed partial class AdoTypeInfoResolverFactory
 {
@@ -73,19 +73,20 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsMultirange,
+                mappings.AddProviderType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsMultirange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateMultirangeResolver<NpgsqlRange<DateTime>[], NpgsqlRange<DateTime>>(options,
+                        DateTimeTypeInfoProvider.CreateMultirangeProvider<NpgsqlRange<DateTime>[], NpgsqlRange<DateTime>>(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzMultirange),
                             options.GetCanonicalTypeId(DataTypeNames.TsMultirange),
                             options.EnableDateTimeInfinityConversions), requiresDataTypeName),
-                    isDefault: true);
-                mappings.AddResolverType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsMultirange,
+                    pgTypeIdClassified: true, isDefault: true);
+                mappings.AddProviderType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsMultirange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateMultirangeResolver<List<NpgsqlRange<DateTime>>, NpgsqlRange<DateTime>>(options,
+                        DateTimeTypeInfoProvider.CreateMultirangeProvider<List<NpgsqlRange<DateTime>>, NpgsqlRange<DateTime>>(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzMultirange),
                             options.GetCanonicalTypeId(DataTypeNames.TsMultirange),
-                            options.EnableDateTimeInfinityConversions), requiresDataTypeName));
+                            options.EnableDateTimeInfinityConversions), requiresDataTypeName),
+                    pgTypeIdClassified: true);
             }
 
             mappings.AddType<NpgsqlRange<long>[]>(DataTypeNames.TsMultirange,
@@ -125,19 +126,20 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsTzMultirange,
+                mappings.AddProviderType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsTzMultirange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateMultirangeResolver<NpgsqlRange<DateTime>[], NpgsqlRange<DateTime>>(options,
+                        DateTimeTypeInfoProvider.CreateMultirangeProvider<NpgsqlRange<DateTime>[], NpgsqlRange<DateTime>>(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzMultirange),
                             options.GetCanonicalTypeId(DataTypeNames.TsMultirange),
                             options.EnableDateTimeInfinityConversions), requiresDataTypeName),
-                    isDefault: true);
-                mappings.AddResolverType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsTzMultirange,
+                    pgTypeIdClassified: true, isDefault: true);
+                mappings.AddProviderType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsTzMultirange,
                     static (options, mapping, requiresDataTypeName) => mapping.CreateInfo(options,
-                        DateTimeConverterResolver.CreateMultirangeResolver<List<NpgsqlRange<DateTime>>, NpgsqlRange<DateTime>>(options,
+                        DateTimeTypeInfoProvider.CreateMultirangeProvider<List<NpgsqlRange<DateTime>>, NpgsqlRange<DateTime>>(options,
                             options.GetCanonicalTypeId(DataTypeNames.TsTzMultirange),
                             options.GetCanonicalTypeId(DataTypeNames.TsMultirange),
-                            options.EnableDateTimeInfinityConversions), requiresDataTypeName));
+                            options.EnableDateTimeInfinityConversions), requiresDataTypeName),
+                    pgTypeIdClassified: true);
                 mappings.AddType<NpgsqlRange<DateTimeOffset>[]>(DataTypeNames.TsTzMultirange,
                     static (options, mapping, _) =>
                         mapping.CreateInfo(options, CreateArrayMultirangeConverter(
@@ -211,8 +213,8 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverArrayType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsMultirange);
-                mappings.AddResolverArrayType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsMultirange);
+                mappings.AddProviderArrayType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsMultirange);
+                mappings.AddProviderArrayType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsMultirange);
             }
 
             mappings.AddArrayType<NpgsqlRange<long>[]>(DataTypeNames.TsMultirange);
@@ -228,8 +230,8 @@ sealed partial class AdoTypeInfoResolverFactory
             }
             else
             {
-                mappings.AddResolverArrayType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsTzMultirange);
-                mappings.AddResolverArrayType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsTzMultirange);
+                mappings.AddProviderArrayType<NpgsqlRange<DateTime>[]>(DataTypeNames.TsTzMultirange);
+                mappings.AddProviderArrayType<List<NpgsqlRange<DateTime>>>(DataTypeNames.TsTzMultirange);
                 mappings.AddArrayType<NpgsqlRange<DateTimeOffset>[]>(DataTypeNames.TsTzMultirange);
                 mappings.AddArrayType<List<NpgsqlRange<DateTimeOffset>>>(DataTypeNames.TsTzMultirange);
             }

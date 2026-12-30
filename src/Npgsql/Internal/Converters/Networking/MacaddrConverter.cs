@@ -3,20 +3,17 @@ using System.Diagnostics;
 using System.Net.NetworkInformation;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class MacaddrConverter(bool macaddr8) : PgBufferedConverter<PhysicalAddress>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = macaddr8 ? BufferRequirements.Create(Size.CreateUpperBound(8)) : BufferRequirements.CreateFixedSize(6);
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = macaddr8 ? BufferRequirements.Create(Size.CreateUpperBound(8)) : BufferRequirements.CreateFixedSize(6) };
 
-    public override Size GetSize(SizeContext context, PhysicalAddress value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, PhysicalAddress value, ref object? writeState)
         => value.GetAddressBytes().Length;
 
-    protected override PhysicalAddress ReadCore(PgReader reader)
+    public override PhysicalAddress Read(PgReader reader)
     {
         var len = reader.CurrentRemaining;
         Debug.Assert(len is 6 or 8);
@@ -26,7 +23,7 @@ sealed class MacaddrConverter(bool macaddr8) : PgBufferedConverter<PhysicalAddre
         return new PhysicalAddress(bytes);
     }
 
-    protected override void WriteCore(PgWriter writer, PhysicalAddress value)
+    public override void Write(PgWriter writer, PhysicalAddress value)
     {
         var bytes = value.GetAddressBytes();
         if (!macaddr8 && bytes.Length is not 6)

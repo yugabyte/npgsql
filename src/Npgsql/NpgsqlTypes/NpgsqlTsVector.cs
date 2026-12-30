@@ -1,16 +1,21 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Text;
 
 // ReSharper disable once CheckNamespace
-namespace NpgsqlTypes;
+namespace YBNpgsqlTypes;
 
 /// <summary>
 /// Represents a PostgreSQL tsvector.
 /// </summary>
 public sealed class NpgsqlTsVector : IEnumerable<NpgsqlTsVector.Lexeme>, IEquatable<NpgsqlTsVector>
 {
+    /// <summary>
+    /// Represents an empty tsvector.
+    /// </summary>
+    public static readonly NpgsqlTsVector Empty = new NpgsqlTsVector([], noCheck: true);
+
     readonly List<Lexeme> _lexemes;
 
     internal NpgsqlTsVector(List<Lexeme> lexemes, bool noCheck = false)

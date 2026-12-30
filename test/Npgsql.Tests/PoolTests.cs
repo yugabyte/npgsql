@@ -1,11 +1,13 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
+using YBNpgsql.Internal;
+using YBNpgsql.Util;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 class PoolTests : TestBase
 {
@@ -21,8 +23,8 @@ class PoolTests : TestBase
     }
 
     [Test]
-    public void MinPoolSize_bigger_than_MaxPoolSize_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task MinPoolSize_bigger_than_MaxPoolSize_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb =>
             {
@@ -84,7 +86,7 @@ class PoolTests : TestBase
 
             await using var conn2 = dataSource.CreateConnection();
             var e = async
-                ? Assert.ThrowsAsync<NpgsqlException>(async () => await conn2.OpenAsync())!
+                ? (await Assert.ThrowsAsync<NpgsqlException>(async () => await conn2.OpenAsync()))!
                 : Assert.Throws<NpgsqlException>(() => conn2.Open())!;
 
             Assert.That(e.InnerException, Is.TypeOf<TimeoutException>());
@@ -138,15 +140,15 @@ class PoolTests : TestBase
     }
 
     [Test]
-    public void ConnectionPruningInterval_zero_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task ConnectionPruningInterval_zero_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb => csb.ConnectionPruningInterval = 0);
         });
 
     [Test]
-    public void ConnectionPruningInterval_bigger_than_ConnectionIdleLifetime_throws()
-        => Assert.ThrowsAsync<ArgumentException>(async () =>
+    public async Task ConnectionPruningInterval_bigger_than_ConnectionIdleLifetime_throws()
+        => await Assert.ThrowsAsync<ArgumentException>(async () =>
         {
             await using var dataSource = CreateDataSource(csb =>
             {
@@ -314,7 +316,7 @@ class PoolTests : TestBase
                 }
 
                 // Now have one connection in the pool
-                Assert.True(PoolManager.Pools.TryGetValue(connString, out var pool));
+                Assert.That(PoolManager.Pools.TryGetValue(connString, out var pool));
                 AssertPoolState(pool, open: 1, idle: 1);
 
                 NpgsqlConnection.ClearPool(conn);
@@ -346,7 +348,7 @@ class PoolTests : TestBase
                 NpgsqlConnection.ClearPool(conn);
                 // conn is still busy but should get closed when returned to the pool
 
-                Assert.True(PoolManager.Pools.TryGetValue(connString, out pool));
+                Assert.That(PoolManager.Pools.TryGetValue(connString, out pool));
                 AssertPoolState(pool, open: 1, idle: 0);
             }
 
@@ -429,6 +431,64 @@ class PoolTests : TestBase
         Assert.That(conn.ProcessID, Is.Not.EqualTo(processId));
     }
 
+    // YBPoolingWrapperDataSource lists a returned connector both in its own idle lists and in the base pool's idle
+    // channel. Taking it from one must leave the other entry dead. Before, Clear() (run when a connection breaks
+    // because its node went down) closed connectors already handed out from the YB lists.
+    [Test]
+    public async Task YBPoolingWrapper_Clear_does_not_close_rented_connector()
+    {
+        await using var template = CreateDataSource();
+        var (pool, key, c1, c2) = await OpenYBPoolingWrapper(template);
+        await using var poolScope = pool;
+
+        pool.Return(c1);
+        pool.Return(c2);
+        Assert.That(pool.TryGetIdleConnector(key, out var rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+
+        pool.Clear();
+        Assert.That(c1.State, Is.EqualTo(ConnectorState.Ready), "Clear() closed a rented connector");
+        Assert.That(c2.State, Is.EqualTo(ConnectorState.Closed), "Clear() left an idle connector open");
+
+        pool.Return(c1);
+        Assert.That(c1.State, Is.EqualTo(ConnectorState.Closed), "connectors opened before Clear() are closed on return");
+        Assert.That(pool.Statistics, Is.EqualTo((0, 0, 0)));
+    }
+
+    [Test]
+    public async Task YBPoolingWrapper_rented_connector_is_not_handed_out_again()
+    {
+        await using var template = CreateDataSource();
+        var (pool, key, c1, c2) = await OpenYBPoolingWrapper(template);
+        await using var poolScope = pool;
+
+        pool.Return(c1);
+        Assert.That(pool.TryGetIdleConnector(key, out var rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+        Assert.That(pool.TryGetIdleConnector(out _), Is.False, "the idle channel handed out a rented connector");
+
+        pool.Return(c1);
+        Assert.That(pool.TryGetIdleConnector(out rented), Is.True);
+        Assert.That(rented, Is.SameAs(c1));
+        Assert.That(pool.TryGetIdleConnector(key, out _), Is.False, "the YB idle list handed out a rented connector");
+
+        pool.Return(c1);
+        pool.Return(c2);
+        Assert.That(pool.Statistics, Is.EqualTo((2, 2, 0)));
+    }
+
+    static async Task<(YBPoolingWrapperDataSource, NpgsqlConnectionStringBuilder, NpgsqlConnector, NpgsqlConnector)>
+        OpenYBPoolingWrapper(NpgsqlDataSource template)
+    {
+        var key = template.Settings.Clone();
+        var pool = new YBPoolingWrapperDataSource(template.Settings.Clone(), template.Configuration);
+        var conn = NpgsqlConnection.FromDataSource(pool);
+        var timeout = new NpgsqlTimeout(TimeSpan.FromSeconds(30));
+        var c1 = await pool.OpenNewConnector(conn, timeout, async: true, CancellationToken.None, key);
+        var c2 = await pool.OpenNewConnector(conn, timeout, async: true, CancellationToken.None, key);
+        return (pool, key, c1!, c2!);
+    }
+
     #region Support
 
     volatile int StopFlag;
@@ -466,30 +526,6 @@ class PoolTests : TestBase
                 var result = await cmd.ExecuteScalarAsync();
                 Assert.That(result, Is.EqualTo(i));
             }));
-    }
-
-    // When multiplexing, and the pool is totally saturated (at Max Pool Size and 0 idle connectors), we select
-    // the connector with the least commands in flight and execute on it. We must never select a connector with
-    // a pending transaction on it.
-    // TODO: Test not tested
-    [Test]
-    [Ignore("Multiplexing: fails")]
-    public async Task MultiplexedCommandDoesntGetExecutedOnTransactionedConnector()
-    {
-        await using var dataSource = CreateDataSource(csb =>
-        {
-            csb.MaxPoolSize = 1;
-            csb.Timeout = 1;
-        });
-
-        await using var connWithTx = await dataSource.OpenConnectionAsync();
-        await using var tx = await connWithTx.BeginTransactionAsync();
-        // connWithTx should now be bound with the only physical connector available.
-        // Any commands execute should timeout
-
-        await using var conn2 = await dataSource.OpenConnectionAsync();
-        await using var cmd = new NpgsqlCommand("SELECT 1", conn2);
-        Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteScalarAsync());
     }
 
     #endregion

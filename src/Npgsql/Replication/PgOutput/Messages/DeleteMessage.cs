@@ -1,7 +1,7 @@
-﻿using NpgsqlTypes;
+using YBNpgsqlTypes;
 using System;
 
-namespace Npgsql.Replication.PgOutput.Messages;
+namespace YBNpgsql.Replication.PgOutput.Messages;
 
 /// <summary>
 /// Abstract base class for Logical Replication Protocol delete message types.
@@ -9,7 +9,7 @@ namespace Npgsql.Replication.PgOutput.Messages;
 public abstract class DeleteMessage : TransactionalMessage
 {
     /// <summary>
-    /// The relation for this <see cref="InsertMessage" />.
+    /// The relation for this <see cref="DeleteMessage" />.
     /// </summary>
     public RelationMessage Relation { get; private set; } = null!;
 

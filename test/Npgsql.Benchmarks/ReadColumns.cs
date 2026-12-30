@@ -1,9 +1,9 @@
-﻿using System.Linq;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using BenchmarkDotNet.Attributes;
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 public class ReadColumns
 {

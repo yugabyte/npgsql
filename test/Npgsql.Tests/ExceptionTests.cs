@@ -7,9 +7,9 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Formatters.Binary;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class ExceptionTests : TestBase
 {
@@ -50,7 +50,7 @@ LANGUAGE 'plpgsql';
         Assert.That(data.Contains(nameof(PostgresException.Position)), Is.False);
 
         var exString = ex.ToString();
-        Assert.That(exString, Does.StartWith("Npgsql.PostgresException (0x80004005): 12345: testexception"));
+        Assert.That(exString, Does.StartWith(typeof(PostgresException).FullName + " (0x80004005): 12345: testexception"));
         Assert.That(exString, Contains.Substring(nameof(PostgresException.Severity) + ": ERROR"));
         Assert.That(exString, Contains.Substring(nameof(PostgresException.SqlState) + ": 12345"));
 
@@ -77,7 +77,7 @@ BEGIN
 END;
 $$ LANGUAGE 'plpgsql';");
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync($"SELECT * FROM {raiseExceptionFunc}()"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync($"SELECT * FROM {raiseExceptionFunc}()")))!;
         Assert.That(ex.Detail, Does.Not.Contain("secret"));
         Assert.That(ex.Message, Does.Not.Contain("secret"));
         Assert.That(ex.Data[nameof(PostgresException.Detail)], Does.Not.Contain("secret"));
@@ -110,7 +110,7 @@ BEGIN
 END;
 $$ LANGUAGE 'plpgsql';");
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync($"SELECT * FROM {raiseExceptionFunc}()"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync($"SELECT * FROM {raiseExceptionFunc}()")))!;
         Assert.That(ex.Detail, Does.Contain("secret"));
         Assert.That(ex.Message, Does.Contain("secret"));
         Assert.That(ex.Data[nameof(PostgresException.Detail)], Does.Contain("secret"));
@@ -127,7 +127,7 @@ $$ LANGUAGE 'plpgsql';");
     {
         await using var conn = await OpenConnectionAsync();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT 1; SELECT * FROM \"NonExistingTable\""))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT 1; SELECT * FROM \"NonExistingTable\"")))!;
         Assert.That(ex.Message, Does.Contain("POSITION: 15"));
     }
 
@@ -183,7 +183,7 @@ $$ LANGUAGE 'plpgsql';");
         var domainName = await GetTempTypeName(conn);
 
         await conn.ExecuteNonQueryAsync($"CREATE DOMAIN {domainName} AS INT NOT NULL");
-        var pgEx = Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync($"SELECT CAST(NULL AS {domainName})"))!;
+        var pgEx = (await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync($"SELECT CAST(NULL AS {domainName})")))!;
 
         Assert.That(pgEx.SqlState, Is.EqualTo(PostgresErrorCodes.NotNullViolation));
         Assert.That(pgEx.SchemaName, Is.EqualTo("public"));
@@ -203,110 +203,10 @@ $$ LANGUAGE 'plpgsql';");
     [Test]
     public void NpgsqlException_IsTransient()
     {
-        Assert.True(new NpgsqlException("", new IOException()).IsTransient);
-        Assert.True(new NpgsqlException("", new SocketException()).IsTransient);
-        Assert.True(new NpgsqlException("", new TimeoutException()).IsTransient);
-        Assert.False(new NpgsqlException().IsTransient);
-        Assert.False(new NpgsqlException("", new Exception("Inner Exception")).IsTransient);
+        Assert.That(new NpgsqlException("", new IOException()).IsTransient);
+        Assert.That(new NpgsqlException("", new SocketException()).IsTransient);
+        Assert.That(new NpgsqlException("", new TimeoutException()).IsTransient);
+        Assert.That(new NpgsqlException().IsTransient, Is.False);
+        Assert.That(new NpgsqlException("", new Exception("Inner Exception")).IsTransient, Is.False);
     }
-
-#pragma warning disable SYSLIB0051
-#pragma warning disable 618
-    [Test]
-    public void PostgresException_IsTransient()
-    {
-        Assert.True(CreateWithSqlState("53300").IsTransient);
-        Assert.False(CreateWithSqlState("0").IsTransient);
-
-        PostgresException CreateWithSqlState(string sqlState)
-        {
-            var info = CreateSerializationInfo();
-            new Exception().GetObjectData(info, default);
-
-            info.AddValue(nameof(PostgresException.Severity), null);
-            info.AddValue(nameof(PostgresException.InvariantSeverity), null);
-            info.AddValue(nameof(PostgresException.SqlState), sqlState);
-            info.AddValue(nameof(PostgresException.MessageText), null);
-            info.AddValue(nameof(PostgresException.Detail), null);
-            info.AddValue(nameof(PostgresException.Hint), null);
-            info.AddValue(nameof(PostgresException.Position), 0);
-            info.AddValue(nameof(PostgresException.InternalPosition), 0);
-            info.AddValue(nameof(PostgresException.InternalQuery), null);
-            info.AddValue(nameof(PostgresException.Where), null);
-            info.AddValue(nameof(PostgresException.SchemaName), null);
-            info.AddValue(nameof(PostgresException.TableName), null);
-            info.AddValue(nameof(PostgresException.ColumnName), null);
-            info.AddValue(nameof(PostgresException.DataTypeName), null);
-            info.AddValue(nameof(PostgresException.ConstraintName), null);
-            info.AddValue(nameof(PostgresException.File), null);
-            info.AddValue(nameof(PostgresException.Line), null);
-            info.AddValue(nameof(PostgresException.Routine), null);
-
-            return new PostgresException(info, default);
-        }
-    }
-#pragma warning restore SYSLIB0051
-#pragma warning restore 618
-
-#pragma warning disable SYSLIB0011
-#pragma warning disable SYSLIB0050
-
-#if !NET9_0_OR_GREATER // BinaryFormatter serialization and deserialization have been removed. See https://aka.ms/binaryformatter for more information.
-    [Test]
-    public void Serialization()
-    {
-        var actual = new PostgresException("message text", "high", "high2", "53300", "detail", "hint", 18, 42, "internal query",
-            "where", "schema", "table", "column", "data type", "constraint", "file", "line", "routine");
-
-        var formatter = new BinaryFormatter();
-        var stream = new MemoryStream();
-
-        formatter.Serialize(stream, actual);
-        stream.Seek(0, SeekOrigin.Begin);
-
-        var expected = (PostgresException)formatter.Deserialize(stream);
-
-        Assert.That(expected.Severity, Is.EqualTo(actual.Severity));
-        Assert.That(expected.InvariantSeverity, Is.EqualTo(actual.InvariantSeverity));
-        Assert.That(expected.SqlState, Is.EqualTo(actual.SqlState));
-        Assert.That(expected.MessageText, Is.EqualTo(actual.MessageText));
-        Assert.That(expected.Detail, Is.EqualTo(actual.Detail));
-        Assert.That(expected.Hint, Is.EqualTo(actual.Hint));
-        Assert.That(expected.Position, Is.EqualTo(actual.Position));
-        Assert.That(expected.InternalPosition, Is.EqualTo(actual.InternalPosition));
-        Assert.That(expected.InternalQuery, Is.EqualTo(actual.InternalQuery));
-        Assert.That(expected.Where, Is.EqualTo(actual.Where));
-        Assert.That(expected.SchemaName, Is.EqualTo(actual.SchemaName));
-        Assert.That(expected.TableName, Is.EqualTo(actual.TableName));
-        Assert.That(expected.ColumnName, Is.EqualTo(actual.ColumnName));
-        Assert.That(expected.DataTypeName, Is.EqualTo(actual.DataTypeName));
-        Assert.That(expected.ConstraintName, Is.EqualTo(actual.ConstraintName));
-        Assert.That(expected.File, Is.EqualTo(actual.File));
-        Assert.That(expected.Line, Is.EqualTo(actual.Line));
-        Assert.That(expected.Routine, Is.EqualTo(actual.Routine));
-    }
-#endif
-
-    SerializationInfo CreateSerializationInfo() => new(typeof(PostgresException), new FormatterConverter());
-#pragma warning restore SYSLIB0011
-
-#pragma warning disable SYSLIB0051
-    [Test]
-    [IssueLink("https://github.com/npgsql/npgsql/issues/3204")]
-    public void Base_exception_property_serialization()
-    {
-        var ex = new PostgresException("the message", "low", "low2", "XX123");
-
-        var info = CreateSerializationInfo();
-        ex.GetObjectData(info, default);
-
-        // Check virtual base properties, which can be incorrectly deserialized if overridden, because the base
-        // Exception.GetObjectData() method writes the fields, not the properties (e.g. "_message" instead of "Message").
-        Assert.That(ex.Data, Is.EquivalentTo((IDictionary?)info.GetValue("Data", typeof(IDictionary))));
-        Assert.That(ex.HelpLink, Is.EqualTo(info.GetValue("HelpURL", typeof(string))));
-        Assert.That(ex.Message, Is.EqualTo(info.GetValue("Message", typeof(string))));
-        Assert.That(ex.Source, Is.EqualTo(info.GetValue("Source", typeof(string))));
-        Assert.That(ex.StackTrace, Is.EqualTo(info.GetValue("StackTraceString", typeof(string))));
-    }
-#pragma warning restore SYSLIB0051
 }

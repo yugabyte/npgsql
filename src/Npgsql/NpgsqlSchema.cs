@@ -6,11 +6,11 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal;
-using Npgsql.PostgresTypes;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.PostgresTypes;
+using YBNpgsqlTypes;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Provides the underlying mechanism for reading schema information.
@@ -758,7 +758,8 @@ FROM pg_constraint c
 
     static DataTable GetDataTypes(NpgsqlConnection conn)
     {
-        using var _ = conn.StartTemporaryBindingScope(out var connector);
+        conn.CheckReady();
+        var connector = conn.Connector!;
 
         var table = new DataTable("DataTypes");
 
@@ -788,7 +789,6 @@ FROM pg_constraint c
 
         // Npgsql-specific
         table.Columns.Add("OID", typeof(uint));
-
 
         // TODO: Support type name restriction
         try

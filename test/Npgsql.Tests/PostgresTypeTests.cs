@@ -1,9 +1,9 @@
 using System.Linq;
 using System.Threading.Tasks;
-using Npgsql.Internal;
+using YBNpgsql.Internal;
 using NUnit.Framework;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class PostgresTypeTests : TestBase
 {
@@ -69,6 +69,6 @@ public class PostgresTypeTests : TestBase
     async Task<NpgsqlDatabaseInfo> GetDatabaseInfo()
     {
         await using var conn = await OpenConnectionAsync();
-        return conn.NpgsqlDataSource.DatabaseInfo;
+        return conn.NpgsqlDataSource.CurrentReloadableState.DatabaseInfo;
     }
 }

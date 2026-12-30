@@ -1,9 +1,9 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 sealed class SqlQueryParser
 {
@@ -506,6 +506,7 @@ sealed class SqlQueryParser
             else
             {
                 batchCommand = new NpgsqlBatchCommand { _parameters = parameters };
+                batchCommand.CommandText = sql;
                 batchCommands.Add(batchCommand);
             }
         }

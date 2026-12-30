@@ -1,5 +1,5 @@
-﻿using Npgsql.Internal;
-using Npgsql.Tests.Support;
+using YBNpgsql.Internal;
+using YBNpgsql.Tests.Support;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -11,13 +11,12 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
-using Npgsql.Properties;
-using static Npgsql.Tests.Support.MockState;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.Support.MockState;
+using static YBNpgsql.Tests.TestUtil;
 using IsolationLevel = System.Transactions.IsolationLevel;
-using TransactionStatus = Npgsql.Internal.TransactionStatus;
+using TransactionStatus = YBNpgsql.Internal.TransactionStatus;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 #pragma warning disable CS0618
 
@@ -94,6 +93,55 @@ public class MultipleHostsTests : TestBase
 
     [Test]
     [TestCaseSource(nameof(MyCases))]
+    public async Task Connect_to_correct_host_legacy(TargetSessionAttributes targetSessionAttributes, MockState[] servers, int expectedServer)
+    {
+        var postmasters = servers.Select(s => PgPostmasterMock.Start(state: s)).ToArray();
+        await using var __ = new DisposableWrapper(postmasters);
+
+        var connectionStringBuilder = new NpgsqlConnectionStringBuilder
+        {
+            Host = MultipleHosts(postmasters),
+            ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
+            TargetSessionAttributes = TargetSessionAttributesAsString(targetSessionAttributes)
+        };
+
+        using var pool = CreateTempPool(connectionStringBuilder, out var connectionString);
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync();
+
+        Assert.That(conn.Port, Is.EqualTo(postmasters[expectedServer].Port));
+
+        for (var i = 0; i <= expectedServer; i++)
+            _ = await postmasters[i].WaitForServerConnection();
+    }
+
+    [Test]
+    [TestCaseSource(nameof(MyCases))]
+    public async Task Connect_to_correct_host_connection_string(TargetSessionAttributes targetSessionAttributes, MockState[] servers, int expectedServer)
+    {
+        var postmasters = servers.Select(s => PgPostmasterMock.Start(state: s)).ToArray();
+        await using var __ = new DisposableWrapper(postmasters);
+
+        var connectionStringBuilder = new NpgsqlConnectionStringBuilder
+        {
+            Host = MultipleHosts(postmasters),
+            ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
+            TargetSessionAttributes = TargetSessionAttributesAsString(targetSessionAttributes)
+        };
+
+        await using var dataSource = new NpgsqlDataSourceBuilder(connectionStringBuilder.ConnectionString)
+            .Build();
+        Assert.That(dataSource, Is.TypeOf<NpgsqlMultiHostDataSource>());
+        await using var conn = await dataSource.OpenConnectionAsync();
+
+        Assert.That(conn.Port, Is.EqualTo(postmasters[expectedServer].Port));
+
+        for (var i = 0; i <= expectedServer; i++)
+            _ = await postmasters[i].WaitForServerConnection();
+    }
+
+    [Test]
+    [TestCaseSource(nameof(MyCases))]
     public async Task Connect_to_correct_host_with_available_idle(
         TargetSessionAttributes targetSessionAttributes, MockState[] servers, int expectedServer)
     {
@@ -133,6 +181,40 @@ public class MultipleHostsTests : TestBase
     }
 
     [Test]
+    public async Task Legacy_connection_shares_datasource()
+    {
+        await using var primaryPostmaster = PgPostmasterMock.Start(state: Primary);
+        await using var standbyPostmaster = PgPostmasterMock.Start(state: Standby);
+
+        var builder1 = new NpgsqlConnectionStringBuilder
+        {
+            Host = MultipleHosts(primaryPostmaster, standbyPostmaster),
+            ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
+            TargetSessionAttributes = "Prefer-Primary"
+        };
+
+        // Use the exact same pool for both connections as CreateTempPool adds a unique `ApplicationName` to connection string
+        using var pool = CreateTempPool(builder1, out var connectionString1);
+        var connectionString2 = new NpgsqlConnectionStringBuilder(connectionString1)
+        {
+            TargetSessionAttributes = "Prefer-Standby"
+        }.ConnectionString;
+
+        await using var conn1 = new NpgsqlConnection(connectionString1);
+        await conn1.OpenAsync();
+        Assert.That(conn1.Port, Is.EqualTo(primaryPostmaster.Port));
+
+        await using var conn2 = new NpgsqlConnection(connectionString2);
+        await conn2.OpenAsync();
+        Assert.That(conn2.Port, Is.EqualTo(standbyPostmaster.Port));
+
+        Assert.That(conn1.NpgsqlDataSource, Is.Not.SameAs(conn2.NpgsqlDataSource));
+        Assert.That(conn1.NpgsqlDataSource, Is.TypeOf<MultiHostDataSourceWrapper>());
+        Assert.That(conn2.NpgsqlDataSource, Is.TypeOf<MultiHostDataSourceWrapper>());
+        Assert.That(((MultiHostDataSourceWrapper)conn1.NpgsqlDataSource).WrappedSource, Is.SameAs(((MultiHostDataSourceWrapper)conn2.NpgsqlDataSource).WrappedSource));
+    }
+
+    [Test]
     [TestCase(TargetSessionAttributes.Standby,   new[] { Primary,         Primary })]
     [TestCase(TargetSessionAttributes.Primary,   new[] { Standby,         Standby })]
     [TestCase(TargetSessionAttributes.ReadWrite, new[] { PrimaryReadOnly, Standby })]
@@ -151,7 +233,7 @@ public class MultipleHostsTests : TestBase
         await using var dataSource = new NpgsqlDataSourceBuilder(connectionStringBuilder.ConnectionString)
             .BuildMultiHost();
 
-        var exception = Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync(targetSessionAttributes))!;
+        var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync(targetSessionAttributes)))!;
         Assert.That(exception.Message, Is.EqualTo("No suitable host was found."));
         Assert.That(exception.InnerException, Is.Null);
 
@@ -159,8 +241,8 @@ public class MultipleHostsTests : TestBase
             _ = await postmasters[i].WaitForServerConnection();
     }
 
-    [Test, Platform(Exclude = "MacOsX", Reason = "#3786")]
-    public void All_hosts_are_down()
+    [Test, Platform(Exclude = PlatformNames.MacOSX, Reason = "https://github.com/npgsql/npgsql/issues/3786")]
+    public async Task All_hosts_are_down()
     {
         var endpoint = new IPEndPoint(IPAddress.Loopback, 0);
 
@@ -180,7 +262,7 @@ public class MultipleHostsTests : TestBase
         }.ConnectionString;
         using var dataSource = new NpgsqlDataSourceBuilder(connectionString).BuildMultiHost();
 
-        var exception = Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync(TargetSessionAttributes.Any))!;
+        var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync(TargetSessionAttributes.Any)))!;
         var aggregateException = (AggregateException)exception.InnerException!;
         Assert.That(aggregateException.InnerExceptions, Has.Count.EqualTo(2));
 
@@ -209,12 +291,11 @@ public class MultipleHostsTests : TestBase
 
         await using var dataSource = new NpgsqlDataSourceBuilder(builder.ConnectionString).BuildMultiHost();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(async () => await dataSource.OpenConnectionAsync(TargetSessionAttributes.Any))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(async () => await dataSource.OpenConnectionAsync(TargetSessionAttributes.Any)))!;
         Assert.That(ex.SqlState, Is.EqualTo(errorCode));
     }
 
     [Test]
-    [Platform(Exclude = "MacOsX", Reason = "Flaky in CI on Mac")]
     public async Task First_host_is_down()
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -254,7 +335,7 @@ public class MultipleHostsTests : TestBase
 
         if (targetSessionAttributes == "any")
         {
-            await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
+            await using var postmasterMock = PgPostmasterMock.Start(connectionString);
             using var pool = CreateTempPool(postmasterMock.ConnectionString, out connectionString);
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -340,7 +421,7 @@ public class MultipleHostsTests : TestBase
             Host = MultipleHosts(primaryPostmaster, standbyPostmaster),
             ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
             MaxPoolSize = 1,
-            LoadBalanceHosts = true,
+            LoadBalanceHosts = LoadBalanceHosts.True,
         };
 
         await using var dataSource = new NpgsqlDataSourceBuilder(defaultCsb.ConnectionString)
@@ -359,21 +440,21 @@ public class MultipleHostsTests : TestBase
             secondConnector = secondConnection.Connector!;
         }
 
-        Assert.AreNotSame(firstConnector, secondConnector);
+        Assert.That(secondConnector, Is.Not.SameAs(firstConnector));
 
         await using (var firstBalancedConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(firstConnector, firstBalancedConnection.Connector);
+            Assert.That(firstBalancedConnection.Connector, Is.SameAs(firstConnector));
         }
 
         await using (var secondBalancedConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(secondConnector, secondBalancedConnection.Connector);
+            Assert.That(secondBalancedConnection.Connector, Is.SameAs(secondConnector));
         }
 
         await using (var thirdBalancedConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(firstConnector, thirdBalancedConnection.Connector);
+            Assert.That(thirdBalancedConnection.Connector, Is.SameAs(firstConnector));
         }
     }
 
@@ -388,7 +469,7 @@ public class MultipleHostsTests : TestBase
             Host = MultipleHosts(primaryPostmaster, standbyPostmaster),
             ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
             MaxPoolSize = 1,
-            LoadBalanceHosts = false,
+            LoadBalanceHosts = LoadBalanceHosts.False,
         };
 
         await using var dataSource = new NpgsqlDataSourceBuilder(defaultCsb.ConnectionString)
@@ -403,7 +484,7 @@ public class MultipleHostsTests : TestBase
         }
         await using (var secondConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(firstConnector, secondConnection.Connector);
+            Assert.That(secondConnection.Connector, Is.SameAs(firstConnector));
         }
         await using (var firstConnection = await dataSource.OpenConnectionAsync())
         await using (var secondConnection = await dataSource.OpenConnectionAsync())
@@ -411,16 +492,16 @@ public class MultipleHostsTests : TestBase
             secondConnector = secondConnection.Connector!;
         }
 
-        Assert.AreNotSame(firstConnector, secondConnector);
+        Assert.That(secondConnector, Is.Not.SameAs(firstConnector));
 
         await using (var firstUnbalancedConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(firstConnector, firstUnbalancedConnection.Connector);
+            Assert.That(firstUnbalancedConnection.Connector, Is.SameAs(firstConnector));
         }
 
         await using (var secondUnbalancedConnection = await dataSource.OpenConnectionAsync())
         {
-            Assert.AreSame(firstConnector, secondUnbalancedConnection.Connector);
+            Assert.That(secondUnbalancedConnection.Connector, Is.SameAs(firstConnector));
         }
     }
 
@@ -481,7 +562,7 @@ public class MultipleHostsTests : TestBase
         }
 
         await using var thirdConnection = await dataSource.OpenConnectionAsync(TargetSessionAttributes.PreferPrimary);
-        Assert.AreSame(alwaysCheckHostState ? secondConnector : firstConnector, thirdConnection.Connector);
+        Assert.That(thirdConnection.Connector, Is.SameAs(alwaysCheckHostState ? secondConnector : firstConnector));
 
         await firstServerTask;
         await secondServerTask;
@@ -494,22 +575,22 @@ public class MultipleHostsTests : TestBase
         var timeStamp = DateTime.UtcNow;
 
         dataSource.UpdateDatabaseState(DatabaseState.PrimaryReadWrite, timeStamp, TimeSpan.Zero);
-        Assert.AreEqual(DatabaseState.PrimaryReadWrite, dataSource.GetDatabaseState());
+        Assert.That(dataSource.GetDatabaseState(), Is.EqualTo(DatabaseState.PrimaryReadWrite));
 
         // Update with the same timestamp - shouldn't change anything
         dataSource.UpdateDatabaseState(DatabaseState.Standby, timeStamp, TimeSpan.Zero);
-        Assert.AreEqual(DatabaseState.PrimaryReadWrite, dataSource.GetDatabaseState());
+        Assert.That(dataSource.GetDatabaseState(), Is.EqualTo(DatabaseState.PrimaryReadWrite));
 
         // Update with a new timestamp
         timeStamp = timeStamp.AddSeconds(1);
         dataSource.UpdateDatabaseState(DatabaseState.PrimaryReadOnly, timeStamp, TimeSpan.Zero);
-        Assert.AreEqual(DatabaseState.PrimaryReadOnly, dataSource.GetDatabaseState());
+        Assert.That(dataSource.GetDatabaseState(), Is.EqualTo(DatabaseState.PrimaryReadOnly));
 
         // Expired state returns as Unknown (depending on ignoreExpiration)
         timeStamp = timeStamp.AddSeconds(1);
         dataSource.UpdateDatabaseState(DatabaseState.PrimaryReadWrite, timeStamp, TimeSpan.FromSeconds(-1));
-        Assert.AreEqual(DatabaseState.Unknown, dataSource.GetDatabaseState(ignoreExpiration: false));
-        Assert.AreEqual(DatabaseState.PrimaryReadWrite, dataSource.GetDatabaseState(ignoreExpiration: true));
+        Assert.That(dataSource.GetDatabaseState(ignoreExpiration: false), Is.EqualTo(DatabaseState.Unknown));
+        Assert.That(dataSource.GetDatabaseState(ignoreExpiration: true), Is.EqualTo(DatabaseState.PrimaryReadWrite));
     }
 
     [Test]
@@ -519,7 +600,7 @@ public class MultipleHostsTests : TestBase
         await using var dataSource = server.CreateDataSource();
         await using var conn = dataSource.CreateConnection();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(conn.OpenAsync)!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(conn.OpenAsync))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.ConnectionFailure));
 
         var state = conn.NpgsqlDataSource.GetDatabaseState();
@@ -533,7 +614,7 @@ public class MultipleHostsTests : TestBase
         await using var dataSource = server.CreateDataSource();
         await using var conn = dataSource.CreateConnection();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(conn.OpenAsync)!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(conn.OpenAsync))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.InvalidAuthorizationSpecification));
 
         var state = conn.NpgsqlDataSource.GetDatabaseState();
@@ -556,7 +637,7 @@ public class MultipleHostsTests : TestBase
         var server = await postmaster.WaitForServerConnection();
         await server.WriteErrorResponse(PostgresErrorCodes.CrashShutdown).FlushAsync();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.CrashShutdown));
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -578,7 +659,7 @@ public class MultipleHostsTests : TestBase
         Assert.That(state, Is.EqualTo(expectedState));
         Assert.That(dataSource.Statistics.Total, Is.EqualTo(1));
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT abc"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteNonQueryAsync("SELECT abc")))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.UndefinedColumn));
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Open));
 
@@ -603,7 +684,7 @@ public class MultipleHostsTests : TestBase
         var server = await postmaster.WaitForServerConnection();
         server.Close();
 
-        var ex = Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(ex.InnerException, Is.InstanceOf<IOException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -630,7 +711,7 @@ public class MultipleHostsTests : TestBase
         Assert.That(state, Is.EqualTo(DatabaseState.Unknown));
         Assert.That(conn.NpgsqlDataSource.Statistics.Total, Is.EqualTo(2));
 
-        var ex = Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -657,7 +738,7 @@ public class MultipleHostsTests : TestBase
         Assert.That(state, Is.EqualTo(DatabaseState.Unknown));
         Assert.That(conn.NpgsqlDataSource.Statistics.Total, Is.EqualTo(2));
 
-        var ex = Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(() => conn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -688,7 +769,7 @@ public class MultipleHostsTests : TestBase
 
         var query = conn.ExecuteNonQueryAsync("SELECT 1", cancellationToken: cts.Token);
         cts.Cancel();
-        var ex = Assert.ThrowsAsync<OperationCanceledException>(async () => await query)!;
+        var ex = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await query))!;
         Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -720,7 +801,7 @@ public class MultipleHostsTests : TestBase
         await postmaster.WaitForCancellationRequest();
         await server.WriteCancellationResponse().WriteReadyForQuery().FlushAsync();
 
-        var ex = Assert.ThrowsAsync<NpgsqlException>(async () => await query)!;
+        var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await query))!;
         Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Open));
 
@@ -761,7 +842,7 @@ public class MultipleHostsTests : TestBase
         var server = await primaryPostmaster.WaitForServerConnection();
         await server.WriteErrorResponse(PostgresErrorCodes.AdminShutdown).FlushAsync();
 
-        var ex = Assert.ThrowsAsync<PostgresException>(() => primaryConn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(() => primaryConn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(ex.SqlState, Is.EqualTo(PostgresErrorCodes.AdminShutdown));
         Assert.That(primaryConn.State, Is.EqualTo(ConnectionState.Closed));
 
@@ -792,6 +873,8 @@ public class MultipleHostsTests : TestBase
             TargetSessionAttributes = targetSessionAttributes,
             ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
             MaxPoolSize = 10,
+            // Our mock PG server doesn't know how to handle the reset messages
+            NoResetOnClose = true,
         };
 
         using var _ = CreateTempPool(csb, out var connString);
@@ -868,10 +951,10 @@ public class MultipleHostsTests : TestBase
             .WriteErrorResponse(PostgresErrorCodes.AdminShutdown)
             .FlushAsync();
 
-        var failoverEx = Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync("SELECT 1"))!;
+        var failoverEx = (await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync("SELECT 1")))!;
         Assert.That(failoverEx.SqlState, Is.EqualTo(PostgresErrorCodes.AdminShutdown));
 
-        var noHostFoundEx = Assert.ThrowsAsync<NpgsqlException>(async () => await conn.OpenAsync())!;
+        var noHostFoundEx = (await Assert.ThrowsAsync<NpgsqlException>(async () => await conn.OpenAsync()))!;
         Assert.That(noHostFoundEx.Message, Is.EqualTo("No suitable host was found."));
 
         Assert.That(firstDataSource.GetDatabaseState(), Is.EqualTo(DatabaseState.Offline));
@@ -893,7 +976,7 @@ public class MultipleHostsTests : TestBase
     }
 
     [Test, NonParallelizable]
-    public void IntegrationTest([Values] bool loadBalancing, [Values] bool alwaysCheckHostState)
+    public async Task IntegrationTest([Values] LoadBalanceHosts loadBalancing, [Values] bool alwaysCheckHostState)
     {
         PoolManager.Reset();
 
@@ -922,10 +1005,10 @@ public class MultipleHostsTests : TestBase
         var onlyStandbyClient = Client(dataSource, TargetSessionAttributes.Standby);
         var readOnlyClient = Client(dataSource, TargetSessionAttributes.ReadOnly);
 
-        Assert.DoesNotThrowAsync(() => clientsTask);
-        Assert.ThrowsAsync<NpgsqlException>(() => onlyStandbyClient);
-        Assert.ThrowsAsync<NpgsqlException>(() => readOnlyClient);
-        Assert.AreEqual(125, queriesDone);
+        await Assert.DoesNotThrowAsync(() => clientsTask);
+        await Assert.ThrowsAsync<NpgsqlException>(() => onlyStandbyClient);
+        await Assert.ThrowsAsync<NpgsqlException>(() => readOnlyClient);
+        Assert.That(queriesDone, Is.EqualTo(125));
 
         Task Client(NpgsqlMultiHostDataSource multiHostDataSource, TargetSessionAttributes targetSessionAttributes)
         {
@@ -1024,15 +1107,6 @@ public class MultipleHostsTests : TestBase
     }
 
     [Test]
-    public void DataSource_with_TargetSessionAttributes_is_not_supported()
-    {
-        var builder = new NpgsqlDataSourceBuilder("Host=foo,bar;Target Session Attributes=primary");
-
-        Assert.That(() => builder.BuildMultiHost(), Throws.Exception.TypeOf<InvalidOperationException>()
-            .With.Message.EqualTo(NpgsqlStrings.CannotSpecifyTargetSessionAttributes));
-    }
-
-    [Test]
     public async Task BuildMultiHost_with_single_host_is_supported()
     {
         var builder = new NpgsqlDataSourceBuilder(ConnectionString);
@@ -1060,6 +1134,46 @@ public class MultipleHostsTests : TestBase
         await using var connection = await dataSource.OpenConnectionAsync();
     }
 
+    [Test]
+    public async Task OpenConnection_when_canceled_throws_TaskCanceledException()
+    {
+        var builder = new NpgsqlDataSourceBuilder(ConnectionString);
+        await using var dataSource = builder.BuildMultiHost();
+        var cancellationToken = new CancellationToken(true);
+        var ex = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        });
+        Assert.That(ex.CancellationToken, Is.EqualTo(cancellationToken));
+    }
+
+    [Test]
+    public async Task OpenConnection_when_canceled_during_TryGet_throws_OperationCanceledException()
+    {
+        await using var primary1 = PgPostmasterMock.Start(state: Primary);
+        await using var primary2 = PgPostmasterMock.Start(state: Primary);
+
+        var connectionString = new NpgsqlConnectionStringBuilder($"Host={primary1.Host}:{primary1.Port},{primary2.Host}:{primary2.Port}")
+            {
+                ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading,
+                MaxPoolSize = 1
+            }.ToString();
+        await using var dataSource = new NpgsqlDataSourceBuilder(connectionString).BuildMultiHost();
+
+        // Exhaust the pool so that TryGetIdleOrNew returns null and we fall through to TryGet
+        await using var conn1 = await dataSource.OpenConnectionAsync(TargetSessionAttributes.Primary);
+        await using var conn2 = await dataSource.OpenConnectionAsync(TargetSessionAttributes.Primary);
+
+        var cancellationToken = new CancellationToken(true);
+
+        var ex = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            await using var conn3 = await dataSource.OpenConnectionAsync(TargetSessionAttributes.Primary, cancellationToken);
+        });
+
+        Assert.That(ex.CancellationToken, Is.EqualTo(cancellationToken));
+    }
+
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4181")]
     [Explicit("Fails until #4181 is fixed.")]
     public async Task LoadBalancing_is_fair_if_first_host_is_down([Values]TargetSessionAttributes targetSessionAttributes)
@@ -1084,7 +1198,7 @@ public class MultipleHostsTests : TestBase
         {
             builder.Host = hostList;
             builder.ServerCompatibilityMode = ServerCompatibilityMode.NoTypeLoading;
-            builder.LoadBalanceHosts = true;
+            builder.LoadBalanceHosts = LoadBalanceHosts.True;
             builder.TargetSessionAttributesParsed = targetSessionAttributes;
 
         });
@@ -1171,7 +1285,20 @@ public class MultipleHostsTests : TestBase
     static string MultipleHosts(params PgPostmasterMock[] postmasters)
         => string.Join(",", postmasters.Select(p => $"{p.Host}:{p.Port}"));
 
-    class DisposableWrapper(IEnumerable<IAsyncDisposable> disposables) : IAsyncDisposable
+    static string? TargetSessionAttributesAsString(TargetSessionAttributes targetSessionAttributes)
+        => targetSessionAttributes switch
+        {
+            TargetSessionAttributes.Any => "Any",
+            TargetSessionAttributes.Primary => "Primary",
+            TargetSessionAttributes.Standby => "Standby",
+            TargetSessionAttributes.PreferPrimary => "Prefer-Primary",
+            TargetSessionAttributes.PreferStandby => "Prefer-Standby",
+            TargetSessionAttributes.ReadOnly => "Read-Only",
+            TargetSessionAttributes.ReadWrite => "Read-Write",
+            _ => null
+        };
+
+    sealed class DisposableWrapper(IEnumerable<IAsyncDisposable> disposables) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {

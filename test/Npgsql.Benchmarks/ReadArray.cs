@@ -1,6 +1,6 @@
-﻿using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Attributes;
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 public class ReadArrays
 {
@@ -53,7 +53,8 @@ public class ReadArrays
         _stringReader.Read();
     }
 
-    protected void Cleanup()
+    [GlobalCleanup]
+    public void Cleanup()
     {
         _intReader.Dispose();
         _nullableIntReader.Dispose();

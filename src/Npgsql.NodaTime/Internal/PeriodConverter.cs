@@ -1,19 +1,16 @@
 using System;
 using NodaTime;
-using Npgsql.Internal;
-using Npgsql.NodaTime.Properties;
+using YBNpgsql.Internal;
+using YBNpgsql.NodaTime.Properties;
 
-namespace Npgsql.NodaTime.Internal;
+namespace YBNpgsql.NodaTime.Internal;
 
 sealed class PeriodConverter(bool dateTimeInfinityConversions) : PgBufferedConverter<Period>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int)) };
 
-    protected override Period ReadCore(PgReader reader)
+    public override Period Read(PgReader reader)
     {
         var microsecondsInDay = reader.ReadInt64();
         var days = reader.ReadInt32();
@@ -42,7 +39,7 @@ sealed class PeriodConverter(bool dateTimeInfinityConversions) : PgBufferedConve
         }.Build().Normalize();
     }
 
-    protected override void WriteCore(PgWriter writer, Period value)
+    public override void Write(PgWriter writer, Period value)
     {
         if (dateTimeInfinityConversions)
         {

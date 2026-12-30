@@ -1,19 +1,16 @@
 using System;
 using System.Threading.Tasks;
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests.Types;
+namespace YBNpgsql.Tests.Types;
 
-public class DomainTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class DomainTests : TestBase
 {
     [Test, Description("Resolves a domain type handler via the different pathways")]
     public async Task Domain_resolution()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing, ReloadTypes");
-
         await using var dataSource = CreateDataSource(csb => csb.Pooling = false);
         await using var conn = await dataSource.OpenConnectionAsync();
         var type = await GetTempTypeName(conn);
@@ -95,7 +92,6 @@ CREATE TYPE {compositeType} AS (value {domainType});");
             new NpgsqlRange<int>(1, 2),
             "[1,2]",
             rangeType,
-            npgsqlDbType: null,
-            isDefaultForWriting: false);
+            dataTypeInference: DataTypeInference.Mismatch);
     }
 }

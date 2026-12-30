@@ -1,18 +1,15 @@
 using System;
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class TimeSpanIntervalConverter : PgBufferedConverter<TimeSpan>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int)) };
 
-    protected override TimeSpan ReadCore(PgReader reader)
+    public override TimeSpan Read(PgReader reader)
     {
         var microseconds = reader.ReadInt64();
         var days = reader.ReadInt32();
@@ -24,7 +21,7 @@ sealed class TimeSpanIntervalConverter : PgBufferedConverter<TimeSpan>
             : new(microseconds * 10 + days * TimeSpan.TicksPerDay);
     }
 
-    protected override void WriteCore(PgWriter writer, TimeSpan value)
+    public override void Write(PgWriter writer, TimeSpan value)
     {
         var ticksInDay = value.Ticks - TimeSpan.TicksPerDay * value.Days;
         writer.WriteInt64(ticksInDay / 10);
@@ -35,13 +32,10 @@ sealed class TimeSpanIntervalConverter : PgBufferedConverter<TimeSpan>
 
 sealed class NpgsqlIntervalConverter : PgBufferedConverter<NpgsqlInterval>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long) + sizeof(int) + sizeof(int)) };
 
-    protected override NpgsqlInterval ReadCore(PgReader reader)
+    public override NpgsqlInterval Read(PgReader reader)
     {
         var ticks = reader.ReadInt64();
         var day = reader.ReadInt32();
@@ -49,7 +43,7 @@ sealed class NpgsqlIntervalConverter : PgBufferedConverter<NpgsqlInterval>
         return new NpgsqlInterval(month, day, ticks);
     }
 
-    protected override void WriteCore(PgWriter writer, NpgsqlInterval value)
+    public override void Write(PgWriter writer, NpgsqlInterval value)
     {
         writer.WriteInt64(value.Time);
         writer.WriteInt32(value.Days);

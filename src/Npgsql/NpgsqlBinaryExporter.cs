@@ -1,15 +1,16 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Npgsql.BackendMessages;
-using Npgsql.Internal;
-using Npgsql.Internal.Postgres;
-using NpgsqlTypes;
-using static Npgsql.Util.Statics;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsqlTypes;
+using InfiniteTimeout = System.Threading.Timeout;
+using static YBNpgsql.Util.Statics;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Provides an API for a binary COPY TO operation, a high-performance data export mechanism from
@@ -24,7 +25,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
 
     NpgsqlConnector _connector;
     NpgsqlReadBuffer _buf;
-    bool _isConsumed, _isDisposed;
+    ExporterState _state = ExporterState.Uninitialized;
     long _endOfMessagePos;
 
     short _column;
@@ -37,7 +38,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
     /// </summary>
     int NumColumns { get; set; }
 
-    PgConverterInfo[] _columnInfoCache;
+    ReadConversionContext[] _conversionContextCache;
 
     readonly ILogger _copyLogger;
 
@@ -46,8 +47,10 @@ public sealed class NpgsqlBinaryExporter : ICancelable
     /// </summary>
     public TimeSpan Timeout
     {
-        set => _buf.Timeout = value;
+        set => _buf.Timeout = value > TimeSpan.Zero ? value : InfiniteTimeout.InfiniteTimeSpan;
     }
+
+    Activity? _activity;
 
     #endregion
 
@@ -58,44 +61,59 @@ public sealed class NpgsqlBinaryExporter : ICancelable
         _connector = connector;
         _buf = connector.ReadBuffer;
         _column = BeforeRow;
-        _columnInfoCache = null!;
+        _conversionContextCache = null!;
         _copyLogger = connector.LoggingConfiguration.CopyLogger;
     }
 
     internal async Task Init(string copyToCommand, bool async, CancellationToken cancellationToken = default)
     {
-        await _connector.WriteQuery(copyToCommand, async, cancellationToken).ConfigureAwait(false);
-        await _connector.Flush(async, cancellationToken).ConfigureAwait(false);
+        Debug.Assert(_activity is null);
+        _activity = _connector.TraceCopyStart(copyToCommand, "COPY TO");
 
-        using var registration = _connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
-
-        CopyOutResponseMessage copyOutResponse;
-        var msg = await _connector.ReadMessage(async).ConfigureAwait(false);
-        switch (msg.Code)
+        try
         {
-        case BackendMessageCode.CopyOutResponse:
-            copyOutResponse = (CopyOutResponseMessage)msg;
-            if (!copyOutResponse.IsBinary)
-            {
-                throw _connector.Break(
-                    new ArgumentException("copyToCommand triggered a text transfer, only binary is allowed",
-                        nameof(copyToCommand)));
-            }
-            break;
-        case BackendMessageCode.CommandComplete:
-            throw new InvalidOperationException(
-                "This API only supports import/export from the client, i.e. COPY commands containing TO/FROM STDIN. " +
-                "To import/export with files on your PostgreSQL machine, simply execute the command with ExecuteNonQuery. " +
-                "Note that your data has been successfully imported/exported.");
-        default:
-            throw _connector.UnexpectedMessageReceived(msg.Code);
-        }
+            await _connector.WriteQuery(copyToCommand, async, cancellationToken).ConfigureAwait(false);
+            await _connector.Flush(async, cancellationToken).ConfigureAwait(false);
 
-        NumColumns = copyOutResponse.NumColumns;
-        _columnInfoCache = new PgConverterInfo[NumColumns];
-        _rowsExported = 0;
-        _endOfMessagePos = _buf.CumulativeReadPosition;
-        await ReadHeader(async).ConfigureAwait(false);
+            using var registration = _connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
+
+            CopyOutResponseMessage copyOutResponse;
+            var msg = await _connector.ReadMessage(async).ConfigureAwait(false);
+            switch (msg.Code)
+            {
+            case BackendMessageCode.CopyOutResponse:
+                copyOutResponse = (CopyOutResponseMessage)msg;
+                if (!copyOutResponse.IsBinary)
+                {
+                    throw _connector.Break(
+                        new ArgumentException("copyToCommand triggered a text transfer, only binary is allowed",
+                            nameof(copyToCommand)));
+                }
+                break;
+            case BackendMessageCode.CommandComplete:
+                // The command completed without copying through the client (e.g. COPY to or from a file on the server).
+                // Consume the ReadyForQuery that follows, so that the connection stays usable.
+                Expect<ReadyForQueryMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
+                throw new InvalidOperationException(
+                    "This API only supports import/export from the client, i.e. COPY commands containing TO/FROM STDIN. " +
+                    "To import/export with files on your PostgreSQL machine, simply execute the command with ExecuteNonQuery. " +
+                    "Note that your data has been successfully imported/exported.");
+            default:
+                throw _connector.UnexpectedMessageReceived(msg.Code);
+            }
+
+            _state = ExporterState.Ready;
+            NumColumns = copyOutResponse.NumColumns;
+            _conversionContextCache = new ReadConversionContext[NumColumns];
+            _rowsExported = 0;
+            _endOfMessagePos = _buf.CumulativeReadPosition;
+            await ReadHeader(async).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            TraceSetException(e);
+            throw;
+        }
     }
 
     async Task ReadHeader(bool async)
@@ -141,7 +159,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
     async ValueTask<int> StartRow(bool async, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        if (_isConsumed)
+        if (_state == ExporterState.Consumed)
             return -1;
 
         using var registration = _connector.StartNestedCancellableOperation(cancellationToken);
@@ -176,7 +194,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
             Expect<CommandCompleteMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
             Expect<ReadyForQueryMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
             _column = BeforeRow;
-            _isConsumed = true;
+            _state = ExporterState.Consumed;
             return -1;
         }
 
@@ -261,15 +279,8 @@ public sealed class NpgsqlBinaryExporter : ICancelable
             if (reader.FieldIsDbNull)
                 return DbNullOrThrow<T>();
 
-            var info = GetInfo(typeof(T), type, out var asObject);
-
-            reader.StartRead(info.BufferRequirement);
-            var result = asObject
-                ? (T)info.Converter.ReadAsObject(reader)
-                : info.Converter.UnsafeDowncast<T>().Read(reader);
-            reader.EndRead();
-
-            return result;
+            var typeInfo = GetConversionContext(typeof(T), type, out var bindingContext);
+            return typeInfo.ReadFieldValue<T>(reader, bindingContext);
         }
         finally
         {
@@ -295,15 +306,8 @@ public sealed class NpgsqlBinaryExporter : ICancelable
             if (reader.FieldIsDbNull)
                 return DbNullOrThrow<T>();
 
-            var info = GetInfo(typeof(T), type, out var asObject);
-
-            await reader.StartReadAsync(info.BufferRequirement, cancellationToken).ConfigureAwait(false);
-            var result = asObject
-                ? (T)await info.Converter.ReadAsObjectAsync(reader, cancellationToken).ConfigureAwait(false)
-                : await info.Converter.UnsafeDowncast<T>().ReadAsync(reader, cancellationToken).ConfigureAwait(false);
-            await reader.EndReadAsync().ConfigureAwait(false);
-
-            return result;
+            var typeInfo = GetConversionContext(typeof(T), type, out var bindingContext);
+            return await typeInfo.ReadFieldValueAsync<T>(reader, bindingContext, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -319,39 +323,47 @@ public sealed class NpgsqlBinaryExporter : ICancelable
         // When T is a Nullable<T>, we support returning null
         if (default(T) is null && typeof(T).IsValueType)
             return default!;
+        if (typeof(T) == typeof(object))
+            return (T)(object)DBNull.Value;
         throw new InvalidCastException("Column is null");
     }
 
-    PgConverterInfo GetInfo(Type type, NpgsqlDbType? npgsqlDbType, out bool asObject)
+    PgConcreteTypeInfo GetConversionContext(Type type, NpgsqlDbType? npgsqlDbType, out PgFieldBinding binding)
     {
-        ref var cachedInfo = ref _columnInfoCache[_column];
-        var converterInfo = cachedInfo.IsDefault ? cachedInfo = CreateConverterInfo(type, npgsqlDbType) : cachedInfo;
-        asObject = converterInfo.IsBoxingConverter;
-        return converterInfo;
-    }
+        ref var contextRef = ref _conversionContextCache[_column];
+        var context = contextRef.IsDefault ? contextRef = GetInfoAndBind(type, npgsqlDbType) : contextRef;
+        binding = context.Binding;
+        return context.TypeInfo;
 
-    PgConverterInfo CreateConverterInfo(Type type, NpgsqlDbType? npgsqlDbType = null)
-    {
-        var options = _connector.SerializerOptions;
-        PgTypeId? pgTypeId = null;
-        if (npgsqlDbType.HasValue)
+        ReadConversionContext GetInfoAndBind(Type type, NpgsqlDbType? npgsqlDbType)
         {
-            pgTypeId = npgsqlDbType.Value.ToDataTypeName() is { } name
-                ? options.GetCanonicalTypeId(name)
-                // Handle plugin types via lookup.
-                : GetRepresentationalOrDefault(npgsqlDbType.Value.ToUnqualifiedDataTypeNameOrThrow());
-        }
-        var info = options.GetTypeInfoInternal(type, pgTypeId)
-                   ?? throw new NotSupportedException($"Reading is not supported for type '{type}'{(npgsqlDbType is null ? "" : $" and NpgsqlDbType '{npgsqlDbType}'")}");
+            var options = _connector.SerializerOptions;
+            PgTypeId? pgTypeId = null;
+            if (npgsqlDbType.HasValue)
+            {
+                pgTypeId = npgsqlDbType.Value.ToDataTypeName() is { } name
+                    ? options.GetCanonicalTypeId(name)
+                    // Handle plugin types via lookup.
+                    : GetRepresentationalOrDefault(npgsqlDbType.Value.ToUnqualifiedDataTypeNameOrThrow());
+            }
+            var typeInfo = options.GetTypeInfoInternal(type, pgTypeId)
+                           ?? throw new NotSupportedException($"Reading is not supported for type '{type}'{(npgsqlDbType is null ? "" : $" and NpgsqlDbType '{npgsqlDbType}'")}");
 
-        // Binary export has no type info so we only do caller-directed interpretation of data.
-        return info.Bind(new Field("?",
-            info.PgTypeId ?? ((PgResolverTypeInfo)info).GetDefaultResolution(null).PgTypeId, -1), DataFormat.Binary);
+            // Binary export has no type info so we only do caller-directed interpretation of data. An undecided
+            // provider info (caller didn't supply an NpgsqlDbType for a polymorphic CLR type) has no id for
+            // GetForField to dispatch on; resolve straight to the provider's default.
+            var concreteTypeInfo = typeInfo is PgProviderTypeInfo { PgTypeId: null } undecided
+                ? undecided.GetDefault(null)
+                : typeInfo.MakeConcreteForField();
+            if (!concreteTypeInfo.SupportsReading)
+                AdoSerializerHelpers.ThrowReadingNotSupported(type, options, concreteTypeInfo.PgTypeId, resolved: true);
+            return new(concreteTypeInfo, concreteTypeInfo.BindField(DataFormat.Binary));
 
-        PgTypeId GetRepresentationalOrDefault(string dataTypeName)
-        {
-            var type = options.DatabaseInfo.GetPostgresType(dataTypeName);
-            return options.ToCanonicalTypeId(type.GetRepresentationalType());
+            PgTypeId GetRepresentationalOrDefault(string dataTypeName)
+            {
+                var type = options.DatabaseInfo.GetPostgresType(dataTypeName);
+                return options.ToCanonicalTypeId(type.GetRepresentationalType());
+            }
         }
     }
 
@@ -413,7 +425,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
         _column++;
         _buf.Ensure(sizeof(int));
         var columnLen = _buf.ReadInt32();
-        PgReader.Init(columnLen, DataFormat.Binary, resumableOp);
+        PgReader.Init(DataFormat.Binary, columnLen, resumableOp);
     }
 
     async ValueTask MoveNextColumnAsync(bool resumableOp)
@@ -425,7 +437,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
         _column++;
         await _buf.Ensure(sizeof(int), async: true).ConfigureAwait(false);
         var columnLen = _buf.ReadInt32();
-        PgReader.Init(columnLen, DataFormat.Binary, resumableOp);
+        PgReader.Init(DataFormat.Binary, columnLen, resumableOp);
     }
 
     void ThrowIfNotOnRow()
@@ -437,7 +449,7 @@ public sealed class NpgsqlBinaryExporter : ICancelable
 
     void ThrowIfDisposed()
     {
-        if (_isDisposed)
+        if (_state == ExporterState.Disposed)
             ThrowHelper.ThrowObjectDisposedException(nameof(NpgsqlBinaryExporter), "The COPY operation has already ended.");
     }
 
@@ -472,60 +484,103 @@ public sealed class NpgsqlBinaryExporter : ICancelable
 
     async ValueTask DisposeAsync(bool async)
     {
-        if (_isDisposed)
+        if (_state == ExporterState.Disposed)
             return;
 
-        if (_isConsumed)
+        try
         {
-            LogMessages.BinaryCopyOperationCompleted(_copyLogger, _rowsExported, _connector.Id);
-        }
-        else if (!_connector.IsBroken)
-        {
-            try
+            if (_state is ExporterState.Consumed or ExporterState.Uninitialized)
             {
-                using var registration = _connector.StartNestedCancellableOperation(attemptPgCancellation: false);
-                // Be sure to commit the reader.
-                if (async)
-                     await PgReader.CommitAsync().ConfigureAwait(false);
-                else
-                    PgReader.Commit();
-                // Finish the current CopyData message
-                await _buf.Skip(async, checked((int)(_endOfMessagePos - _buf.CumulativeReadPosition))).ConfigureAwait(false);
-                // Read to the end
-                _connector.SkipUntil(BackendMessageCode.CopyDone);
-                // We intentionally do not pass a CancellationToken since we don't want to cancel cleanup
-                Expect<CommandCompleteMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
-                Expect<ReadyForQueryMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
+                LogMessages.BinaryCopyOperationCompleted(_copyLogger, _rowsExported, _connector.Id);
+                TraceExportStop();
             }
-            catch (OperationCanceledException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+            else if (!_connector.IsBroken)
             {
-                LogMessages.CopyOperationCancelled(_copyLogger, _connector.Id);
-            }
-            catch (Exception e)
-            {
-                LogMessages.ExceptionWhenDisposingCopyOperation(_copyLogger, _connector.Id, e);
-            }
-        }
+                try
+                {
+                    using var registration = _connector.StartNestedCancellableOperation(attemptPgCancellation: false);
+                    // Be sure to commit the reader.
+                    if (async)
+                         await PgReader.CommitAsync().ConfigureAwait(false);
+                    else
+                        PgReader.Commit();
+                    // Finish the current CopyData message
+                    await _buf.Skip(async, checked((int)(_endOfMessagePos - _buf.CumulativeReadPosition))).ConfigureAwait(false);
+                    // Read to the end
+                    _connector.SkipUntil(BackendMessageCode.CopyDone);
+                    // We intentionally do not pass a CancellationToken since we don't want to cancel cleanup
+                    Expect<CommandCompleteMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
+                    Expect<ReadyForQueryMessage>(await _connector.ReadMessage(async).ConfigureAwait(false), _connector);
 
-        _connector.EndUserAction();
-        Cleanup();
+                    TraceExportStop();
+                }
+                catch (OperationCanceledException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled })
+                {
+                    LogMessages.CopyOperationCancelled(_copyLogger, _connector.Id);
+                    TraceExportStop();
+                }
+                catch (Exception e)
+                {
+                    LogMessages.ExceptionWhenDisposingCopyOperation(_copyLogger, _connector.Id, e);
+                    TraceSetException(e);
+                }
+            }
+        }
+        finally
+        {
+            _connector.EndUserAction();
+            Cleanup();
+        }
 
         void Cleanup()
         {
-            Debug.Assert(!_isDisposed);
+            Debug.Assert(_state != ExporterState.Disposed);
             var connector = _connector;
 
             if (!ReferenceEquals(connector, null))
             {
                 connector.CurrentCopyOperation = null;
-                _connector.Connection?.EndBindingScope(ConnectorBindingScope.Copy);
                 _connector = null!;
             }
 
             _buf = null!;
-            _isDisposed = true;
+            _state = ExporterState.Disposed;
         }
     }
 
     #endregion
+
+    #region Tracing
+
+    void TraceExportStop()
+    {
+        if (_activity is not null)
+        {
+            NpgsqlActivitySource.CopyStop(_activity, _rowsExported);
+            _activity = null;
+        }
+    }
+
+    void TraceSetException(Exception exception)
+    {
+        if (_activity is not null)
+        {
+            NpgsqlActivitySource.SetException(_activity, exception);
+            _activity = null;
+        }
+    }
+
+    #endregion Tracing
+
+    #region Enums
+
+    enum ExporterState
+    {
+        Uninitialized,
+        Ready,
+        Consumed,
+        Disposed
+    }
+
+    #endregion Enums
 }

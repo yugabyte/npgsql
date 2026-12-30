@@ -1,11 +1,11 @@
-﻿using Npgsql.Internal;
+using YBNpgsql.Internal;
 using NUnit.Framework;
 using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)] // Parallel access to a single buffer
 class ReadBufferTests
@@ -79,7 +79,6 @@ class ReadBufferTests
             .WriteByte(0)
             .Write(NpgsqlWriteBuffer.UTF8Encoding.GetBytes(new string("bar")))
             .WriteByte(0);
-        Assert.That(task.IsCompleted);
         Assert.That(await task, Is.EqualTo("Chunked string"));
         Assert.That(ReadBuffer.ReadNullTerminatedString(), Is.EqualTo("bar"));
     }

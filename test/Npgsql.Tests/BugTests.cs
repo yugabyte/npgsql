@@ -1,17 +1,19 @@
-﻿using Npgsql.BackendMessages;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 using System;
 using System.Data;
+using System.Numerics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
-using Npgsql.Internal.Postgres;
-using static Npgsql.Tests.TestUtil;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Util;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class BugTests : TestBase
 {
@@ -121,7 +123,7 @@ public class BugTests : TestBase
         await serverMock
             .WriteCopyInResponse()
             .FlushAsync();
-        var ex = Assert.ThrowsAsync<NpgsqlException>(async () =>
+        var ex = await Assert.ThrowsAsync<NpgsqlException>(async () =>
         {
             await using var importer = await conn.BeginTextImportAsync($"COPY SomeTable (field_text, field_int4) FROM STDIN");
         });
@@ -383,7 +385,7 @@ CREATE TYPE {compositeType} AS (value {domainType})");
         cmd.CommandText = "SELECT * FROM public.dummy_table_name";
         for (var i = 0; i < 3; ++i)
         {
-            Assert.ThrowsAsync<PostgresException>(async () => await cmd.ExecuteScalarAsync());
+            await Assert.ThrowsAsync<PostgresException>(async () => await cmd.ExecuteScalarAsync());
         }
 
         cmd.CommandText = "SELECT 1";
@@ -1189,7 +1191,7 @@ BEGIN
 END;
 $$;");
 
-        Assert.ThrowsAsync<NotSupportedException>(async () => await connection.ExecuteScalarAsync($"SELECT {func}(0)"));
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await connection.ExecuteScalarAsync($"SELECT {func}(0)"));
     }
 
     [Test]
@@ -1238,7 +1240,7 @@ $$;");
         cmd.CommandTimeout = 0;
 
         await using var reader = await cmd.ExecuteReaderAsync();
-        Assert.DoesNotThrowAsync(async () => await reader.NextResultAsync());
+        await Assert.DoesNotThrowAsync(async () => await reader.NextResultAsync());
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3649")]
@@ -1261,12 +1263,12 @@ $$;");
         using (var exporter = await conn.BeginBinaryExportAsync($"COPY {table} (value) TO STDIN (FORMAT binary)"))
         {
             await exporter.StartRowAsync();
-            Assert.IsTrue(exporter.IsNull);
+            Assert.That(exporter.IsNull);
             await exporter.SkipAsync();
             await exporter.StartRowAsync();
-            Assert.AreEqual(1, await exporter.ReadAsync<int?>());
+            Assert.That(await exporter.ReadAsync<int?>(), Is.EqualTo(1));
             await exporter.StartRowAsync();
-            Assert.AreEqual(2, await exporter.ReadAsync<int?>());
+            Assert.That(await exporter.ReadAsync<int?>(), Is.EqualTo(2));
         }
     }
 
@@ -1328,53 +1330,8 @@ $$;");
             var queryTask = cmd.ExecuteNonQueryAsync();
             await serverMock.ExpectExtendedQuery();
             _ = serverMock.WriteScalarResponseAndFlush(1);
-            Assert.DoesNotThrowAsync(async () => await queryTask);
+            await Assert.DoesNotThrowAsync(async () => await queryTask);
         }
-    }
-
-    [Test]
-    [IssueLink("https://github.com/npgsql/npgsql/issues/4099")]
-    public async Task Bug4099()
-    {
-        var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
-        {
-            Multiplexing = true,
-            MaxPoolSize = 1
-        };
-        await using var postmaster = PgPostmasterMock.Start(csb.ConnectionString);
-        await using var dataSource = CreateDataSource(postmaster.ConnectionString);
-        await using var firstConn = await dataSource.OpenConnectionAsync();
-        await using var secondConn = await dataSource.OpenConnectionAsync();
-
-        var firstQuery = firstConn.ExecuteScalarAsync("SELECT data");
-
-        var server = await postmaster.WaitForServerConnection();
-        await server.ExpectExtendedQuery();
-
-        var secondQuery = secondConn.ExecuteScalarAsync("SELECT other_data");
-        await server.ExpectExtendedQuery();
-
-        var data = new byte[10000];
-        await server
-            .WriteParseComplete()
-            .WriteBindComplete()
-            .WriteRowDescription(new FieldDescription(ByteaOid))
-            .WriteDataRowWithFlush(data);
-
-        var otherData = new byte[10];
-        await server
-            .WriteCommandComplete()
-            .WriteReadyForQuery()
-            .WriteParseComplete()
-            .WriteBindComplete()
-            .WriteRowDescription(new FieldDescription(ByteaOid))
-            .WriteDataRow(otherData)
-            .WriteCommandComplete()
-            .WriteReadyForQuery()
-            .FlushAsync();
-
-        Assert.That(data, Is.EquivalentTo((byte[])(await firstQuery)!));
-        Assert.That(otherData, Is.EquivalentTo((byte[])(await secondQuery)!));
     }
 
     [Test]
@@ -1388,7 +1345,41 @@ $$;");
         await rdr.ReadAsync();
         await using var stream = await rdr.GetStreamAsync(0);
 
-        Assert.DoesNotThrowAsync(stream.FlushAsync);
+        await Assert.DoesNotThrowAsync(stream.FlushAsync);
         Assert.DoesNotThrow(stream.Flush);
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6389")]
+    public async Task Composite_with_BigInteger([Values(CommandBehavior.Default, CommandBehavior.SequentialAccess)] CommandBehavior behavior)
+    {
+        await using var adminConnection = await OpenConnectionAsync();
+        var type = await GetTempTypeName(adminConnection);
+        await adminConnection.ExecuteNonQueryAsync($"CREATE TYPE {type} as (value numeric)");
+
+        var dataSourceBuilder = CreateDataSourceBuilder();
+        dataSourceBuilder.MapComposite<Composite_with_BigInteger_Composite>(type);
+        await using var dataSource = dataSourceBuilder.Build();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT ROW(1234567890::numeric)::{type} FROM generate_series(1, 8000)";
+        await using var reader = await cmd.ExecuteReaderAsync(behavior);
+        while (await reader.ReadAsync())
+        {
+            await Assert.DoesNotThrowAsync(async () => await reader.GetFieldValueAsync<Composite_with_BigInteger_Composite>(0));
+        }
+    }
+
+    class Composite_with_BigInteger_Composite
+    {
+        public BigInteger Value { get; set; }
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6655")]
+    public void Sub_millisecond_timeout_is_expired()
+    {
+        var timeout = new NpgsqlTimeout(TimeSpan.FromMilliseconds(0.99999));
+        Assert.That(timeout.HasExpired);
+        Assert.Throws<NpgsqlException>(() => timeout.CheckAndGetTimeLeft());
     }
 }

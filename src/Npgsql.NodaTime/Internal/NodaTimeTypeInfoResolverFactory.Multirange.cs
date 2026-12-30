@@ -1,12 +1,12 @@
 using System;
 using System.Collections.Generic;
 using NodaTime;
-using Npgsql.Internal;
-using Npgsql.Internal.Postgres;
-using NpgsqlTypes;
-using static Npgsql.Internal.PgConverterFactory;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsqlTypes;
+using static YBNpgsql.Internal.PgConverterFactory;
 
-namespace Npgsql.NodaTime.Internal;
+namespace YBNpgsql.NodaTime.Internal;
 
 sealed partial class NodaTimeTypeInfoResolverFactory
 {
@@ -31,12 +31,12 @@ sealed partial class NodaTimeTypeInfoResolverFactory
             mappings.AddType<Interval[]>(TimestampTzMultirangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, CreateArrayMultirangeConverter(new IntervalConverter(
-                        CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options)), options)),
+                        CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options), options.EnableDateTimeInfinityConversions), options)),
                 isDefault: true);
             mappings.AddType<List<Interval>>(TimestampTzMultirangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, CreateListMultirangeConverter(new IntervalConverter(
-                        CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options)), options)));
+                        CreateRangeConverter(new InstantConverter(options.EnableDateTimeInfinityConversions), options), options.EnableDateTimeInfinityConversions), options)));
             mappings.AddType<NpgsqlRange<Instant>[]>(TimestampTzMultirangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options,
@@ -90,12 +90,14 @@ sealed partial class NodaTimeTypeInfoResolverFactory
             mappings.AddType<DateInterval[]>(DateMultirangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, CreateArrayMultirangeConverter(new DateIntervalConverter(
+                        CreateRangeConverter(new MaybeInfiniteLocalDateConverter(), options),
                         CreateRangeConverter(new LocalDateConverter(options.EnableDateTimeInfinityConversions), options),
                         options.EnableDateTimeInfinityConversions), options)),
                 isDefault: true);
             mappings.AddType<List<DateInterval>>(DateMultirangeDataTypeName,
                 static (options, mapping, _) =>
                     mapping.CreateInfo(options, CreateListMultirangeConverter(new DateIntervalConverter(
+                        CreateRangeConverter(new MaybeInfiniteLocalDateConverter(), options),
                         CreateRangeConverter(new LocalDateConverter(options.EnableDateTimeInfinityConversions), options),
                         options.EnableDateTimeInfinityConversions), options)));
             mappings.AddType<NpgsqlRange<LocalDate>[]>(DateMultirangeDataTypeName,

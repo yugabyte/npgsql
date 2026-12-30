@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -15,15 +16,15 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
-using Npgsql.BackendMessages;
-using Npgsql.Util;
-using static Npgsql.Util.Statics;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Util;
 using Microsoft.Extensions.Logging;
-using Npgsql.Properties;
+using YBNpgsql.Properties;
 
-namespace Npgsql.Internal;
+using static YBNpgsql.Util.Statics;
+
+namespace YBNpgsql.Internal;
 
 /// <summary>
 /// Represents a connection to a PostgreSQL backend. Unlike NpgsqlConnection objects, which are
@@ -115,12 +116,14 @@ public sealed partial class NpgsqlConnector
     /// </summary>
     internal int Id => BackendProcessId;
 
-    internal PgSerializerOptions SerializerOptions { get; set; } = default!;
+    internal NpgsqlDataSource.ReloadableState ReloadableState = null!;
 
     /// <summary>
     /// Information about PostgreSQL and PostgreSQL-like databases (e.g. type definitions, capabilities...).
     /// </summary>
-    public NpgsqlDatabaseInfo DatabaseInfo { get; internal set; } = default!;
+    public NpgsqlDatabaseInfo DatabaseInfo => ReloadableState.DatabaseInfo;
+    internal PgSerializerOptions SerializerOptions => ReloadableState.SerializerOptions;
+    internal IDbTypeResolver? DbTypeResolver => ReloadableState.DbTypeResolver;
 
     /// <summary>
     /// The current transaction status for this connector.
@@ -182,41 +185,6 @@ public sealed partial class NpgsqlConnector
     /// </summary>
     volatile Exception? _breakReason;
 
-    // Used by replication to change our cancellation behaviour on ColumnStreams.
-    internal bool LongRunningConnection { get; set; }
-
-    /// <summary>
-    /// <para>
-    /// Used by the pool to indicate that I/O is currently in progress on this connector, so that another write
-    /// isn't started concurrently. Note that since we have only one write loop, this is only ever usedto
-    /// protect against an over-capacity writes into a connector that's currently *asynchronously* writing.
-    /// </para>
-    /// <para>
-    /// It is guaranteed that the currently-executing
-    /// Specifically, reading may occur - and the connector may even be returned to the pool - before this is
-    /// released.
-    /// </para>
-    /// </summary>
-    internal volatile int MultiplexAsyncWritingLock;
-
-    /// <seealso cref="MultiplexAsyncWritingLock"/>
-    internal void FlagAsNotWritableForMultiplexing()
-    {
-        Debug.Assert(Settings.Multiplexing);
-        Debug.Assert(CommandsInFlightCount > 0 || IsBroken || IsClosed,
-            $"About to mark multiplexing connector as non-writable, but {nameof(CommandsInFlightCount)} is {CommandsInFlightCount}");
-
-        Interlocked.Exchange(ref MultiplexAsyncWritingLock, 1);
-    }
-
-    /// <seealso cref="MultiplexAsyncWritingLock"/>
-    internal void FlagAsWritableForMultiplexing()
-    {
-        Debug.Assert(Settings.Multiplexing);
-        if (Interlocked.CompareExchange(ref MultiplexAsyncWritingLock, 0, 1) != 1)
-            throw new Exception("Multiplexing lock was not taken when releasing. Please report a bug.");
-    }
-
     /// <summary>
     /// A lock that's taken while a cancellation is being delivered; new queries are blocked until the
     /// cancellation is delivered. This reduces the chance that a cancellation meant for a previous
@@ -265,6 +233,14 @@ public sealed partial class NpgsqlConnector
 
     internal int ClearCounter { get; set; }
 
+    /// <summary>
+    /// 1 while the connector sits idle in its pool, 0 while it is rented out or closed. Taking a connector from the
+    /// pool must flip this from 1 to 0 (see <see cref="PoolingDataSource"/>), so that a connector that is listed more
+    /// than once (in the idle channel and in <see cref="YBPoolingWrapperDataSource"/>'s idle lists) is only handed out,
+    /// pruned or cleared by whoever takes it first.
+    /// </summary>
+    internal int IdleInPool;
+
     volatile bool _postgresCancellationPerformed;
     internal bool PostgresCancellationPerformed
     {
@@ -277,14 +253,18 @@ public sealed partial class NpgsqlConnector
     internal bool UserCancellationRequested => _userCancellationRequested;
     internal CancellationToken UserCancellationToken { get; set; }
     internal bool AttemptPostgresCancellation { get; private set; }
-    static readonly TimeSpan _cancelImmediatelyTimeout = TimeSpan.FromMilliseconds(-1);
+    static readonly TimeSpan _cancelImmediatelyTimeout = TimeSpan.Zero;
 
     static readonly SslApplicationProtocol _alpnProtocol = new("postgresql");
+
+    // By default, consider that we do have kerberos library installed
+    // It'll be set to false the first time we hit TypeInitializationException
+    static bool hasKerberosLibrary = true;
 
 #pragma warning disable CA1859
     // We're casting to IDisposable to not explicitly reference X509Certificate2 for NativeAOT
     // TODO: probably pointless now, needs to be rechecked
-    IDisposable? _certificate;
+    List<IDisposable>? _certificates;
 #pragma warning restore CA1859
 
     internal NpgsqlLoggingConfiguration LoggingConfiguration { get; }
@@ -401,30 +381,15 @@ public sealed partial class NpgsqlConnector
 
         _isKeepAliveEnabled = Settings.KeepAlive > 0;
         if (_isKeepAliveEnabled)
-            _keepAliveTimer = new Timer(PerformKeepAlive, null, Timeout.Infinite, Timeout.Infinite);
+        {
+            using (ExecutionContext.SuppressFlow()) // Don't capture the current ExecutionContext and its AsyncLocals onto the timer causing them to live forever
+                _keepAliveTimer = new Timer(PerformKeepAlive, null, Timeout.Infinite, Timeout.Infinite);
+        }
 
         DataReader = new NpgsqlDataReader(this);
 
         // TODO: Not just for automatic preparation anymore...
         PreparedStatementManager = new PreparedStatementManager(this);
-
-        if (Settings.Multiplexing)
-        {
-            // Note: It's OK for this channel to be unbounded: each command enqueued to it is accompanied by sending
-            // it to PostgreSQL. If we overload it, a TCP zero window will make us block on the networking side
-            // anyway.
-            // Note: the in-flight channel can probably be single-writer, but that doesn't actually do anything
-            // at this point. And we currently rely on being able to complete the channel at any point (from
-            // Break). We may want to revisit this if an optimized, SingleWriter implementation is introduced.
-            var commandsInFlightChannel = Channel.CreateUnbounded<NpgsqlCommand>(
-                new UnboundedChannelOptions { SingleReader = true });
-            CommandsInFlightReader = commandsInFlightChannel.Reader;
-            CommandsInFlightWriter = commandsInFlightChannel.Writer;
-
-            // TODO: Properly implement this
-            if (_isKeepAliveEnabled)
-                throw new NotImplementedException("Keepalive not yet implemented for multiplexing");
-        }
     }
 
     #endregion
@@ -465,7 +430,7 @@ public sealed partial class NpgsqlConnector
     /// <summary>
     /// Returns whether the connector is open, regardless of any task it is currently performing
     /// </summary>
-    bool IsConnected => State is not (ConnectorState.Closed or ConnectorState.Connecting or ConnectorState.Broken);
+    internal bool IsConnected => State is not (ConnectorState.Closed or ConnectorState.Connecting or ConnectorState.Broken);
 
     internal bool IsReady => State == ConnectorState.Ready;
     internal bool IsClosed => State == ConnectorState.Closed;
@@ -488,38 +453,34 @@ public sealed partial class NpgsqlConnector
         LogMessages.OpeningPhysicalConnection(ConnectionLogger, Host, Port, Database, UserFacingConnectionString);
         var startOpenTimestamp = Stopwatch.GetTimestamp();
 
+        Activity? activity = null;
+
         try
         {
-            await OpenCore(this, Settings.SslMode, timeout, async, cancellationToken).ConfigureAwait(false);
+            var username = await GetUsernameAsync(async, cancellationToken).ConfigureAwait(false);
+
+            activity = NpgsqlActivitySource.PhysicalConnectionOpen(this);
+
+            var gssEncMode = GetGssEncMode(Settings);
+
+            await OpenCore(this, username, Settings.SslMode, gssEncMode, timeout, async, cancellationToken).ConfigureAwait(false);
+
+            if (activity is not null)
+                NpgsqlActivitySource.Enrich(activity, this);
 
             await DataSource.Bootstrap(this, timeout, forceReload: false, async, cancellationToken).ConfigureAwait(false);
 
-            Debug.Assert(DataSource.SerializerOptions is not null);
-            Debug.Assert(DataSource.DatabaseInfo is not null);
-            SerializerOptions = DataSource.SerializerOptions;
-            DatabaseInfo = DataSource.DatabaseInfo;
+            // The connector directly references the current reloadable state reference, to protect it against changes by a concurrent
+            // ReloadTypes. We update them here before returning the connector from the pool.
+            ReloadableState = DataSource.CurrentReloadableState;
 
-            if (Settings.Pooling && Settings is { Multiplexing: false, NoResetOnClose: false } && DatabaseInfo.SupportsDiscard)
+            if (Settings.Pooling && Settings is { NoResetOnClose: false } && DatabaseInfo.SupportsDiscard)
             {
                 _sendResetOnClose = true;
                 GenerateResetMessage();
             }
 
             OpenTimestamp = DateTime.UtcNow;
-
-            if (Settings.Multiplexing)
-            {
-                // Start an infinite async loop, which processes incoming multiplexing traffic.
-                // It is intentionally not awaited and will run as long as the connector is alive.
-                // The CommandsInFlightWriter channel is completed in Cleanup, which should cause this task
-                // to complete.
-                _ = Task.Run(MultiplexingReadLoop, CancellationToken.None)
-                    .ContinueWith(t =>
-                    {
-                        // Note that we *must* observe the exception if the task is faulted.
-                        ConnectionLogger.LogError(t.Exception!, "Exception bubbled out of multiplexing read loop", Id);
-                    }, TaskContinuationOptions.OnlyOnFaulted);
-            }
 
             if (_isKeepAliveEnabled)
             {
@@ -543,7 +504,7 @@ public sealed partial class NpgsqlConnector
                 {
                     if (async)
                         await DataSource.ConnectionInitializerAsync(tempConnection).ConfigureAwait(false);
-                    else if (!async)
+                    else
                         DataSource.ConnectionInitializer(tempConnection);
                 }
                 finally
@@ -556,41 +517,67 @@ public sealed partial class NpgsqlConnector
                 }
             }
 
+            activity?.Dispose();
+
             LogMessages.OpenedPhysicalConnection(
-                ConnectionLogger, Host, Port, Database, UserFacingConnectionString, (long)Stopwatch.GetElapsedTime(startOpenTimestamp).TotalMilliseconds, Id);
+                ConnectionLogger, Host, Port, Database, UserFacingConnectionString,
+                (long)Stopwatch.GetElapsedTime(startOpenTimestamp).TotalMilliseconds, Id);
         }
         catch (Exception e)
         {
-            Break(e);
+            if (activity is not null)
+                NpgsqlActivitySource.SetException(activity, e);
+            Break(e, markHostAsOfflineOnConnecting: true);
+            FullCleanup();
             throw;
         }
 
         static async Task OpenCore(
             NpgsqlConnector conn,
+            string username,
             SslMode sslMode,
+            GssEncryptionMode gssEncMode,
             NpgsqlTimeout timeout,
             bool async,
             CancellationToken cancellationToken)
         {
-            await conn.RawOpen(sslMode, timeout, async, cancellationToken).ConfigureAwait(false);
+            // If we fail to connect to the socket, there is no reason to retry even if SslMode/GssEncryption allows it
+            await conn.RawOpen(timeout, async, cancellationToken).ConfigureAwait(false);
 
-            var username = await conn.GetUsernameAsync(async, cancellationToken).ConfigureAwait(false);
-
-            timeout.CheckAndApply(conn);
-            conn.WriteStartupMessage(username);
-            await conn.Flush(async, cancellationToken).ConfigureAwait(false);
-
-            using var cancellationRegistration = conn.StartCancellableOperation(cancellationToken, attemptPgCancellation: false);
             try
             {
+                await conn.SetupEncryption(sslMode, gssEncMode, timeout, async, cancellationToken).ConfigureAwait(false);
+                timeout.CheckAndApply(conn);
+                conn.WriteStartupMessage(username);
+                await conn.Flush(async, cancellationToken).ConfigureAwait(false);
+
+                using var cancellationRegistration = conn.StartCancellableOperation(cancellationToken, attemptPgCancellation: false);
                 await conn.Authenticate(username, timeout, async, cancellationToken).ConfigureAwait(false);
             }
-            catch (PostgresException e)
-                when (e.SqlState == PostgresErrorCodes.InvalidAuthorizationSpecification &&
-                      (sslMode == SslMode.Prefer && conn.IsSecure || sslMode == SslMode.Allow && !conn.IsSecure))
+            catch (OperationCanceledException)
             {
-                cancellationRegistration.Dispose();
-                Debug.Assert(!conn.IsBroken);
+                throw;
+            }
+            // We handle any exception here because on Windows while receiving a response from Postgres
+            // We might hit connection reset, in which case the actual error will be lost
+            // And we only read some IO error
+            // In addition, this behavior mimics libpq, where it retries as long as GssEncryptionMode and SslMode allows it
+            catch (Exception e) when
+                // We might also get here OperationCancelledException/TimeoutException
+                // But it's fine to fall down and retry because we'll immediately exit with the exact same exception
+                //
+                // Any error after trying with GSS encryption
+                (gssEncMode == GssEncryptionMode.Prefer ||
+                // Any error after trying with/without SSL but we're allowed to retry
+                sslMode == SslMode.Prefer || sslMode == SslMode.Allow)
+            {
+                if (gssEncMode == GssEncryptionMode.Prefer)
+                {
+                    conn.ConnectionLogger.LogTrace(e, "Error while opening physical connection with GSS encryption, retrying without it");
+                    gssEncMode = GssEncryptionMode.Disable;
+                }
+                else
+                    sslMode = sslMode == SslMode.Prefer ? SslMode.Disable : SslMode.Require;
 
                 conn.Cleanup();
 
@@ -598,7 +585,9 @@ public sealed partial class NpgsqlConnector
                 // If Allow was specified and we failed (without SSL), retry with SSL
                 await OpenCore(
                     conn,
-                    sslMode == SslMode.Prefer ? SslMode.Disable : SslMode.Require,
+                    username,
+                    sslMode,
+                    gssEncMode,
                     timeout,
                     async,
                     cancellationToken).ConfigureAwait(false);
@@ -621,6 +610,168 @@ public sealed partial class NpgsqlConnector
                 throw new NpgsqlException($"Received backend message {msg.Code} while expecting ReadyForQuery. Please file a bug.");
 
             conn.State = ConnectorState.Ready;
+        }
+    }
+
+    internal async ValueTask<GssEncryptionResult> GSSEncrypt(bool async, bool isRequired, CancellationToken cancellationToken)
+    {
+        // There's no kerberos library installed, so no point in going further
+        if (!hasKerberosLibrary)
+        {
+            return !isRequired
+                ? GssEncryptionResult.GetCredentialFailure
+                : throw new NpgsqlException("Unable to load native library to negotiate GSS encryption");
+        }
+
+        ConnectionLogger.LogTrace("Negotiating GSS encryption");
+
+        var targetName = $"{KerberosServiceName}/{Host}";
+        // See https://github.com/postgres/postgres/blob/a0dd0702e464f206b08c99a74cb58809c51aafa5/src/interfaces/libpq/fe-secure-gssapi.c#L651-L658
+        // We do not support delegation (TokenImpersonationLevel.Delegation) for now (#6540)
+        var clientOptions = new NegotiateAuthenticationClientOptions
+        {
+            TargetName = targetName,
+            RequireMutualAuthentication = true,
+            RequiredProtectionLevel = ProtectionLevel.EncryptAndSign,
+            // GSS encryption only works with kerberos
+            Package = "Kerberos"
+        };
+
+        NegotiateOptionsCallback?.Invoke(clientOptions);
+
+        var authentication = new NegotiateAuthentication(clientOptions);
+
+        try
+        {
+            byte[]? data;
+            NegotiateAuthenticationStatusCode statusCode;
+
+            try
+            {
+                data = authentication.GetOutgoingBlob(ReadOnlySpan<byte>.Empty, out statusCode)!;
+            }
+            catch (TypeInitializationException)
+            {
+                // No kerberos library, make sure others do not even attempt to request it
+                hasKerberosLibrary = false;
+
+                // On UNIX .NET throws TypeInitializationException if it's unable to load the native library
+                if (isRequired)
+                    throw new NpgsqlException("Unable to load native library to negotiate GSS encryption");
+
+                return GssEncryptionResult.GetCredentialFailure;
+            }
+
+            if (statusCode is not NegotiateAuthenticationStatusCode.Completed and not NegotiateAuthenticationStatusCode.ContinueNeeded)
+            {
+                // Unable to retrieve credentials
+                // If it's required, throw an appropriate exception
+                if (isRequired)
+                    throw new NpgsqlException($"Unable to negotiate GSS encryption: {statusCode}");
+
+                return GssEncryptionResult.GetCredentialFailure;
+            }
+
+            WriteGSSEncryptRequest();
+            await Flush(async, cancellationToken).ConfigureAwait(false);
+
+            await ReadBuffer.Ensure(1, async).ConfigureAwait(false);
+            var response = (char)ReadBuffer.ReadByte();
+
+            // TODO: Server can respond with an error here
+            // but according to documentation we shouldn't display this error to the user/application
+            // since the server has not been authenticated (CVE-2024-10977)
+            // See https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-GSSAPI
+            switch (response)
+            {
+            default:
+                throw new NpgsqlException($"Received unknown response {response} for GSSEncRequest (expecting G or N)");
+            case 'N':
+                if (isRequired)
+                    throw new NpgsqlException("GGS encryption requested. No GSS encryption enabled connection from this host is configured.");
+                return GssEncryptionResult.NegotiateFailure;
+            case 'G':
+                break;
+            }
+
+            if (ReadBuffer.ReadBytesLeft > 0)
+                throw new NpgsqlException(
+                    "Additional unencrypted data received after GSS encryption negotiation - this should never happen, and may be an indication of a man-in-the-middle attack.");
+
+            var lengthBuffer = new byte[4];
+
+            await WriteGssEncryptMessage(async, data, lengthBuffer, cancellationToken).ConfigureAwait(false);
+
+            while (true)
+            {
+                if (async)
+                    await _stream.ReadExactlyAsync(lengthBuffer, cancellationToken).ConfigureAwait(false);
+                else
+                    _stream.ReadExactly(lengthBuffer);
+
+                var messageLength = BitConverter.IsLittleEndian
+                    ? BinaryPrimitives.ReverseEndianness(Unsafe.ReadUnaligned<int>(ref lengthBuffer[0]))
+                    : Unsafe.ReadUnaligned<int>(ref lengthBuffer[0]);
+
+                var buffer = ArrayPool<byte>.Shared.Rent(messageLength);
+                if (async)
+                    await _stream.ReadExactlyAsync(buffer.AsMemory(0, messageLength), cancellationToken).ConfigureAwait(false);
+                else
+                    _stream.ReadExactly(buffer.AsSpan(0, messageLength));
+
+                data = authentication.GetOutgoingBlob(buffer.AsSpan(0, messageLength), out statusCode);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+                if (statusCode is not NegotiateAuthenticationStatusCode.Completed and not NegotiateAuthenticationStatusCode.ContinueNeeded)
+                    throw new NpgsqlException($"Error while negotiating GSS encryption: {statusCode}");
+
+                // TODO: the code below is the copy from GSS/SSPI auth
+                // It's unknown whether it holds true here or not
+
+                // We might get NegotiateAuthenticationStatusCode.Completed but the data will not be null
+                // This can happen if it's the first cycle, in which case we have to send that data to complete handshake (#4888)
+                if (data is null)
+                {
+                    Debug.Assert(statusCode == NegotiateAuthenticationStatusCode.Completed);
+                    break;
+                }
+
+                await WriteGssEncryptMessage(async, data, lengthBuffer, cancellationToken).ConfigureAwait(false);
+            }
+
+            _stream = new GSSStream(_stream, authentication);
+            ReadBuffer.Underlying = _stream;
+            WriteBuffer.Underlying = _stream;
+            IsGssEncrypted = true;
+            authentication = null;
+
+            ConnectionLogger.LogTrace("GSS encryption successful");
+            return GssEncryptionResult.Success;
+
+            async ValueTask WriteGssEncryptMessage(bool async, byte[] data, byte[] lengthBuffer, CancellationToken cancellationToken)
+            {
+                BinaryPrimitives.WriteInt32BigEndian(lengthBuffer, data.Length);
+
+                if (async)
+                {
+                    await _stream.WriteAsync(lengthBuffer, cancellationToken).ConfigureAwait(false);
+                    await _stream.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+                    await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    _stream.Write(lengthBuffer);
+                    _stream.Write(data);
+                    _stream.Flush();
+                }
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            throw new NpgsqlException("Exception while performing GSS encryption", e);
+        }
+        finally
+        {
+            authentication?.Dispose();
         }
     }
 
@@ -678,8 +829,9 @@ public sealed partial class NpgsqlConnector
         if (Settings.Database is not null)
             startupParams["database"] = Settings.Database;
 
-        if (Settings.ApplicationName?.Length > 0)
-            startupParams["application_name"] = Settings.ApplicationName;
+        var applicationName = Settings.ApplicationName ?? PostgresEnvironment.AppName;
+        if (applicationName?.Length > 0)
+            startupParams["application_name"] = applicationName;
 
         if (Settings.SearchPath?.Length > 0)
             startupParams["search_path"] = Settings.SearchPath;
@@ -748,7 +900,7 @@ public sealed partial class NpgsqlConnector
         }
     }
 
-    async Task RawOpen(SslMode sslMode, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
+    async Task RawOpen(NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
         try
         {
@@ -756,6 +908,8 @@ public sealed partial class NpgsqlConnector
                 await ConnectAsync(timeout, cancellationToken).ConfigureAwait(false);
             else
                 Connect(timeout);
+
+            ConnectionLogger.LogTrace("Socket connected to {Host}:{Port}", Host, Port);
 
             _baseStream = new NetworkStream(_socket, true);
             _stream = _baseStream;
@@ -776,45 +930,8 @@ public sealed partial class NpgsqlConnector
 
             timeout.CheckAndApply(this);
 
-            IsSecure = false;
-
-            if (GetSslNegotiation(Settings) == SslNegotiation.Direct)
-            {
-                // We already check that in NpgsqlConnectionStringBuilder.PostProcessAndValidate, but since we also allow environment variables...
-                if (Settings.SslMode is not SslMode.Require and not SslMode.VerifyCA and not SslMode.VerifyFull)
-                    throw new ArgumentException("SSL Mode has to be Require or higher to be used with direct SSL Negotiation");
-                await DataSource.TransportSecurityHandler.NegotiateEncryption(async, this, sslMode, timeout, cancellationToken).ConfigureAwait(false);
-                if (ReadBuffer.ReadBytesLeft > 0)
-                    throw new NpgsqlException("Additional unencrypted data received after SSL negotiation - this should never happen, and may be an indication of a man-in-the-middle attack.");
-            }
-            else if ((sslMode is SslMode.Prefer && DataSource.TransportSecurityHandler.SupportEncryption) ||
-                sslMode is SslMode.Require or SslMode.VerifyCA or SslMode.VerifyFull)
-            {
-                WriteSslRequest();
-                await Flush(async, cancellationToken).ConfigureAwait(false);
-
-                await ReadBuffer.Ensure(1, async).ConfigureAwait(false);
-                var response = (char)ReadBuffer.ReadByte();
-                timeout.CheckAndApply(this);
-
-                switch (response)
-                {
-                default:
-                    throw new NpgsqlException($"Received unknown response {response} for SSLRequest (expecting S or N)");
-                case 'N':
-                    if (sslMode != SslMode.Prefer)
-                        throw new NpgsqlException("SSL connection requested. No SSL enabled connection from this host is configured.");
-                    break;
-                case 'S':
-                    await DataSource.TransportSecurityHandler.NegotiateEncryption(async, this, sslMode, timeout, cancellationToken).ConfigureAwait(false);
-                    break;
-                }
-
-                if (ReadBuffer.ReadBytesLeft > 0)
-                    throw new NpgsqlException("Additional unencrypted data received after SSL negotiation - this should never happen, and may be an indication of a man-in-the-middle attack.");
-            }
-
-            ConnectionLogger.LogTrace("Socket connected to {Host}:{Port}", Host, Port);
+            IsSslEncrypted = false;
+            IsGssEncrypted = false;
         }
         catch
         {
@@ -831,6 +948,97 @@ public sealed partial class NpgsqlConnector
         }
     }
 
+    async Task SetupEncryption(SslMode sslMode, GssEncryptionMode gssEncryptionMode, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
+    {
+        var gssEncryptResult = await TryNegotiateGssEncryption(gssEncryptionMode, async, cancellationToken).ConfigureAwait(false);
+        if (gssEncryptResult == GssEncryptionResult.Success)
+            return;
+
+        // TryNegotiateGssEncryption should already throw a much more meaningful exception
+        // if GSS encryption is required but for some reason we can't negotiate it.
+        // But since we have to return a specific result instead of generic true/false
+        // To make absolutely sure we didn't miss anything, recheck again
+        if (gssEncryptionMode == GssEncryptionMode.Require)
+            throw new NpgsqlException($"Unable to negotiate GSS encryption: {gssEncryptResult}");
+
+        timeout.CheckAndApply(this);
+
+        if (GetSslNegotiation(Settings) == SslNegotiation.Direct)
+        {
+            // We already check that in NpgsqlConnectionStringBuilder.PostProcessAndValidate, but since we also allow environment variables...
+            if (Settings.SslMode is not SslMode.Require and not SslMode.VerifyCA and not SslMode.VerifyFull)
+                throw new ArgumentException("SSL Mode has to be Require or higher to be used with direct SSL Negotiation");
+            if (gssEncryptResult == GssEncryptionResult.NegotiateFailure)
+            {
+                // We can be here only if it's fallback from preferred (but failed) gss encryption
+                // In this case, direct encryption isn't going to work anymore, so we throw a bogus exception to retry again without gss
+                // Alternatively, we can instead just go with the usual route of writing SslRequest, ignoring direct ssl
+                // But this is how libpq works
+                Debug.Assert(gssEncryptionMode == GssEncryptionMode.Prefer);
+                // The exception message doesn't matter since we're going to retry again
+                throw new NpgsqlException();
+            }
+
+            await DataSource.TransportSecurityHandler.NegotiateEncryption(async, this, sslMode, timeout, cancellationToken).ConfigureAwait(false);
+            if (ReadBuffer.ReadBytesLeft > 0)
+                throw new NpgsqlException("Additional unencrypted data received after SSL negotiation - this should never happen, and may be an indication of a man-in-the-middle attack.");
+        }
+        else if ((sslMode is SslMode.Prefer && DataSource.TransportSecurityHandler.SupportEncryption) ||
+            sslMode is SslMode.Require or SslMode.VerifyCA or SslMode.VerifyFull)
+        {
+            WriteSslRequest();
+            await Flush(async, cancellationToken).ConfigureAwait(false);
+
+            await ReadBuffer.Ensure(1, async).ConfigureAwait(false);
+            var response = (char)ReadBuffer.ReadByte();
+            timeout.CheckAndApply(this);
+
+            // TODO: Server can respond with an error here
+            // but according to documentation we shouldn't display this error to the user/application
+            // since the server has not been authenticated (CVE-2024-10977)
+            // See https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-SSL
+            switch (response)
+            {
+            default:
+                throw new NpgsqlException($"Received unknown response {response} for SSLRequest (expecting S or N)");
+            case 'N':
+                if (sslMode != SslMode.Prefer)
+                    throw new NpgsqlException("SSL connection requested. No SSL enabled connection from this host is configured.");
+                break;
+            case 'S':
+                await DataSource.TransportSecurityHandler.NegotiateEncryption(async, this, sslMode, timeout, cancellationToken).ConfigureAwait(false);
+                break;
+            }
+
+            if (ReadBuffer.ReadBytesLeft > 0)
+                throw new NpgsqlException("Additional unencrypted data received after SSL negotiation - this should never happen, and may be an indication of a man-in-the-middle attack.");
+        }
+    }
+
+    async ValueTask<GssEncryptionResult> TryNegotiateGssEncryption(GssEncryptionMode gssEncryptionMode, bool async, CancellationToken cancellationToken)
+    {
+        // GetCredentialFailure is essentially a nop (since we didn't send anything over the wire)
+        // So we can proceed further as if gss encryption wasn't even attempted
+        if (gssEncryptionMode == GssEncryptionMode.Disable) return GssEncryptionResult.GetCredentialFailure;
+
+        // Same thing as above, though in this case user doesn't require GSS encryption but didn't enable encryption
+        // Most of the time they're using the default value, in which case also exit without throwing an error
+        if (gssEncryptionMode == GssEncryptionMode.Prefer && !DataSource.TransportSecurityHandler.SupportEncryption)
+            return GssEncryptionResult.GetCredentialFailure;
+
+        if (ConnectedEndPoint!.AddressFamily == AddressFamily.Unix)
+        {
+            if (gssEncryptionMode == GssEncryptionMode.Prefer)
+                return GssEncryptionResult.GetCredentialFailure;
+
+            Debug.Assert(gssEncryptionMode == GssEncryptionMode.Require);
+            throw new NpgsqlException("GSS encryption isn't supported over unix socket");
+        }
+
+        return await DataSource.IntegratedSecurityHandler.GSSEncrypt(async, gssEncryptionMode == GssEncryptionMode.Require, this, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     static SslNegotiation GetSslNegotiation(NpgsqlConnectionStringBuilder settings)
     {
         if (settings.UserProvidedSslNegotiation is { } userProvidedSslNegotiation)
@@ -842,11 +1050,31 @@ public sealed partial class NpgsqlConnector
                 return sslNegotiation;
         }
 
-        return SslNegotiation.Postgres;
+        // If user hasn't provided the value via connection string or environment variable
+        // Retrieve the default value from property
+        return settings.SslNegotiation;
+    }
+
+    static GssEncryptionMode GetGssEncMode(NpgsqlConnectionStringBuilder settings)
+    {
+        if (settings.UserProvidedGssEncMode is { } userProvidedGssEncMode)
+            return userProvidedGssEncMode;
+
+        if (PostgresEnvironment.GssEncryptionMode is { } gssEncModeEnv)
+        {
+            if (Enum.TryParse<GssEncryptionMode>(gssEncModeEnv, ignoreCase: true, out var gssEncMode))
+                return gssEncMode;
+        }
+
+        // If user hasn't provided the value via connection string or environment variable
+        // Retrieve the default value from property
+        return settings.GssEncryptionMode;
     }
 
     internal async Task NegotiateEncryption(SslMode sslMode, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
+        ConnectionLogger.LogTrace("Negotiating SSL encryption");
+
         var clientCertificates = new X509Certificate2Collection();
         var certPath = Settings.SslCertificate ?? PostgresEnvironment.SslCert ?? PostgresEnvironment.SslCertDefault;
 
@@ -854,27 +1082,52 @@ public sealed partial class NpgsqlConnector
         {
             var password = Settings.SslPassword;
 
-            X509Certificate2? cert = null;
             if (!string.Equals(Path.GetExtension(certPath), ".pfx", StringComparison.OrdinalIgnoreCase))
             {
                 // It's PEM time
                 var keyPath = Settings.SslKey ?? PostgresEnvironment.SslKey ?? PostgresEnvironment.SslKeyDefault;
-                cert = string.IsNullOrEmpty(password)
+
+                // With PEM certificates we might have multiple certificates in a single file
+                // Where the first one is a leaf (and it has to have a private key)
+                // And others are intermediate between it and CA cert
+                // To support this, we first load the leaf certificate with private key
+                // And then we load everything else including the leaf, but without private key
+                // And afterwards we just get rid of the duplicate
+                var firstClientCert = string.IsNullOrEmpty(password)
                     ? X509Certificate2.CreateFromPemFile(certPath, keyPath)
                     : X509Certificate2.CreateFromEncryptedPemFile(certPath, password, keyPath);
+                clientCertificates.Add(firstClientCert);
+
+                clientCertificates.ImportFromPemFile(certPath);
+                clientCertificates[1].Dispose();
+                clientCertificates.RemoveAt(1);
+
                 if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                 {
-                    // Windows crypto API has a bug with pem certs
-                    // See #3650
-                    using var previousCert = cert;
-                    cert = new X509Certificate2(cert.Export(X509ContentType.Pkcs12));
+                    for (var i = 0; i < clientCertificates.Count; i++)
+                    {
+                        var cert = clientCertificates[i];
+
+                        // Windows crypto API has a bug with pem certs
+                        // See #3650
+                        using var previousCert = cert;
+                        cert = X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pkcs12), null);
+                        clientCertificates[i] = cert;
+                    }
                 }
             }
 
-            cert ??= new X509Certificate2(certPath, password);
-            clientCertificates.Add(cert);
+            // If it's empty, it's probably PFX
+            if (clientCertificates.Count == 0)
+            {
+                var certs = X509CertificateLoader.LoadPkcs12CollectionFromFile(certPath, password);
+                clientCertificates.AddRange(certs);
+            }
 
-            _certificate = cert;
+            var certificates = new List<IDisposable>();
+            foreach (var certificate in clientCertificates)
+                certificates.Add(certificate);
+            _certificates = certificates;
         }
 
         try
@@ -882,7 +1135,7 @@ public sealed partial class NpgsqlConnector
             var checkCertificateRevocation = Settings.CheckCertificateRevocation;
 
             RemoteCertificateValidationCallback? certificateValidationCallback;
-            X509Certificate2? caCert;
+            X509Certificate2Collection? caCerts;
             string? certRootPath = null;
 
             if (sslMode is SslMode.Prefer or SslMode.Require)
@@ -890,11 +1143,11 @@ public sealed partial class NpgsqlConnector
                 certificateValidationCallback = SslTrustServerValidation;
                 checkCertificateRevocation = false;
             }
-            else if ((caCert = DataSource.TransportSecurityHandler.RootCertificateCallback?.Invoke()) is not null ||
+            else if (((caCerts = DataSource.TransportSecurityHandler.RootCertificatesCallback?.Invoke()) is not null && caCerts.Count > 0) ||
                      (certRootPath = Settings.RootCertificate ??
                                      PostgresEnvironment.SslCertRoot ?? PostgresEnvironment.SslCertRootDefault) is not null)
             {
-                certificateValidationCallback = SslRootValidation(sslMode == SslMode.VerifyFull, certRootPath, caCert);
+                certificateValidationCallback = SslRootValidation(sslMode == SslMode.VerifyFull, certRootPath, caCerts);
             }
             else if (sslMode == SslMode.VerifyCA)
             {
@@ -906,6 +1159,20 @@ public sealed partial class NpgsqlConnector
                 certificateValidationCallback = SslVerifyFullValidation;
             }
 
+            SslStreamCertificateContext? clientCertificateContext = null;
+            if (clientCertificates.Count > 0)
+            {
+                // SslClientAuthenticationOptions.ClientCertificates only sends trusted certificates or if they have private key
+                // Which makes us unable to send intermediate certificates
+                // Work around this by specifying the first certificate as target
+                // And others as additional
+                // See https://github.com/dotnet/runtime/issues/26323
+                var clientCertificate = clientCertificates[0];
+                clientCertificates.RemoveAt(0);
+
+                clientCertificateContext = SslStreamCertificateContext.Create(clientCertificate, clientCertificates);
+            }
+
             var host = Host;
 
             timeout.CheckAndApply(this);
@@ -915,7 +1182,7 @@ public sealed partial class NpgsqlConnector
             var sslStreamOptions = new SslClientAuthenticationOptions
             {
                 TargetHost = host,
-                ClientCertificates = clientCertificates,
+                ClientCertificateContext = clientCertificateContext,
                 EnabledSslProtocols = SslProtocols.None,
                 CertificateRevocationCheckMode = checkCertificateRevocation ? X509RevocationMode.Online : X509RevocationMode.NoCheck,
                 RemoteCertificateValidationCallback = certificateValidationCallback,
@@ -936,7 +1203,7 @@ public sealed partial class NpgsqlConnector
                     if (Settings.RootCertificate is not null)
                         throw new ArgumentException(NpgsqlStrings.CannotUseSslRootCertificateWithCustomValidationCallback);
 
-                    if (DataSource.TransportSecurityHandler.RootCertificateCallback is not null)
+                    if (DataSource.TransportSecurityHandler.RootCertificatesCallback is not null)
                         throw new ArgumentException(NpgsqlStrings.CannotUseValidationRootCertificateCallbackWithCustomValidationCallback);
                 }
             }
@@ -949,22 +1216,26 @@ public sealed partial class NpgsqlConnector
                     sslStream.AuthenticateAsClient(sslStreamOptions);
 
                 _stream = sslStream;
+                sslStream = null;
             }
-            catch (Exception e)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                sslStream.Dispose();
                 throw new NpgsqlException("Exception while performing SSL handshake", e);
+            }
+            finally
+            {
+                sslStream?.Dispose();
             }
 
             ReadBuffer.Underlying = _stream;
             WriteBuffer.Underlying = _stream;
-            IsSecure = true;
+            IsSslEncrypted = true;
             ConnectionLogger.LogTrace("SSL negotiation successful");
         }
         catch
         {
-            _certificate?.Dispose();
-            _certificate = null;
+            _certificates?.ForEach(x => x.Dispose());
+            _certificates = null;
 
             throw;
         }
@@ -972,11 +1243,23 @@ public sealed partial class NpgsqlConnector
 
     void Connect(NpgsqlTimeout timeout)
     {
-        // Note that there aren't any timeout-able or cancellable DNS methods
-        var endpoints = NpgsqlConnectionStringBuilder.IsUnixSocket(Host, Port, out var socketPath)
-            ? new EndPoint[] { new UnixDomainSocketEndPoint(socketPath) }
-            : IPAddressesToEndpoints(Dns.GetHostAddresses(Host), Port);
-        timeout.Check();
+        EndPoint[]? endpoints;
+        if (NpgsqlConnectionStringBuilder.IsUnixSocket(Host, Port, out var socketPath))
+        {
+            endpoints = [new UnixDomainSocketEndPoint(socketPath!)];
+        }
+        else
+        {
+            // Note that there aren't any timeout-able or cancellable DNS methods
+            try
+            {
+                endpoints = IPAddressesToEndpoints(Dns.GetHostAddresses(Host), Port);
+            }
+            catch (SocketException ex)
+            {
+                throw new NpgsqlException(ex.Message, ex);
+            }
+        }
 
         // Give each endpoint an equal share of the remaining time
         var perEndpointTimeout = -1;  // Default to infinity
@@ -999,6 +1282,9 @@ public sealed partial class NpgsqlConnector
 
             try
             {
+                // Some options are not applied after the socket is open, see #6013
+                SetSocketOptions(socket);
+
                 try
                 {
                     socket.Connect(endpoint);
@@ -1017,7 +1303,6 @@ public sealed partial class NpgsqlConnector
                 if (write.Count is 0)
                     throw new TimeoutException("Timeout during connection attempt");
                 socket.Blocking = true;
-                SetSocketOptions(socket);
                 _socket = socket;
                 ConnectedEndPoint = endpoint;
                 return;
@@ -1040,16 +1325,34 @@ public sealed partial class NpgsqlConnector
 
     async Task ConnectAsync(NpgsqlTimeout timeout, CancellationToken cancellationToken)
     {
-        Task<IPAddress[]> GetHostAddressesAsync(CancellationToken ct) =>
-            Dns.GetHostAddressesAsync(Host, ct);
+        EndPoint[] endpoints;
+        if (NpgsqlConnectionStringBuilder.IsUnixSocket(Host, Port, out var socketPath))
+        {
+            endpoints = [new UnixDomainSocketEndPoint(socketPath)];
+        }
+        else
+        {
+            IPAddress[] ipAddresses = [];
+            using var combinedCts = timeout.IsSet ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+            combinedCts?.CancelAfter(timeout.CheckAndGetTimeLeft());
+            var combinedToken = combinedCts?.Token ?? cancellationToken;
+            try
+            {
+                ipAddresses = await Dns.GetHostAddressesAsync(Host,  combinedToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Debug.Assert(timeout.HasExpired);
+                ThrowHelper.ThrowNpgsqlExceptionWithInnerTimeoutException("The operation has timed out");
+            }
+            catch (SocketException ex)
+            {
+                throw new NpgsqlException(ex.Message, ex);
+            }
 
-        // Whether the framework and/or the OS platform support Dns.GetHostAddressesAsync cancellation API or they do not,
-        // we always fake-cancel the operation with the help of TaskTimeoutAndCancellation.ExecuteAsync. It stops waiting
-        // and raises the exception, while the actual task may be left running.
-        var endpoints = NpgsqlConnectionStringBuilder.IsUnixSocket(Host, Port, out var socketPath)
-            ? new EndPoint[] { new UnixDomainSocketEndPoint(socketPath) }
-            : IPAddressesToEndpoints(await TaskTimeoutAndCancellation.ExecuteAsync(GetHostAddressesAsync, timeout, cancellationToken).ConfigureAwait(false),
-                Port);
+            endpoints = IPAddressesToEndpoints(ipAddresses, Port);
+        }
 
         // Give each endpoint an equal share of the remaining time
         var perEndpointTimeout = default(TimeSpan);
@@ -1071,8 +1374,14 @@ public sealed partial class NpgsqlConnector
             var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, protocolType);
             try
             {
-                await OpenSocketConnectionAsync(socket, endpoint, endpointTimeout, cancellationToken).ConfigureAwait(false);
+                // Some options are not applied after the socket is open, see #6013
                 SetSocketOptions(socket);
+
+                using var combinedCts = endpointTimeout.IsSet ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+                combinedCts?.CancelAfter(endpointTimeout.CheckAndGetTimeLeft());
+                var combinedToken = combinedCts?.Token ?? cancellationToken;
+                await socket.ConnectAsync(endpoint, combinedToken).ConfigureAwait(false);
+
                 _socket = socket;
                 ConnectedEndPoint = endpoint;
                 return;
@@ -1092,6 +1401,8 @@ public sealed partial class NpgsqlConnector
 
                 if (e is OperationCanceledException)
                     e = new TimeoutException("Timeout during connection attempt");
+                else if (e is NpgsqlException)
+                    e = e.InnerException!; // We throw NpgsqlException for timeouts, wrapping TimeoutException
 
                 ConnectionLogger.LogTrace(e, "Failed to connect to {Endpoint}", endpoint);
 
@@ -1099,21 +1410,11 @@ public sealed partial class NpgsqlConnector
                     throw new NpgsqlException($"Failed to connect to {endpoint}", e);
             }
         }
-
-        static Task OpenSocketConnectionAsync(Socket socket, EndPoint endpoint, NpgsqlTimeout perIpTimeout, CancellationToken cancellationToken)
-        {
-            // Whether the OS platform supports Socket.ConnectAsync cancellation API or not,
-            // we always fake-cancel the operation with the help of TaskTimeoutAndCancellation.ExecuteAsync. It stops waiting
-            // and raises the exception, while the actual task may be left running.
-            Task ConnectAsync(CancellationToken ct) =>
-                socket.ConnectAsync(endpoint, ct).AsTask();
-            return TaskTimeoutAndCancellation.ExecuteAsync(ConnectAsync, perIpTimeout, cancellationToken);
-        }
     }
 
-    IPEndPoint[] IPAddressesToEndpoints(IPAddress[] ipAddresses, int port)
+    EndPoint[] IPAddressesToEndpoints(IPAddress[] ipAddresses, int port)
     {
-        var result = new IPEndPoint[ipAddresses.Length];
+        var result = new EndPoint[ipAddresses.Length];
         for (var i = 0; i < ipAddresses.Length; i++)
             result[i] = new IPEndPoint(ipAddresses[i], port);
         return result;
@@ -1147,111 +1448,6 @@ public sealed partial class NpgsqlConnector
 
     #endregion
 
-    #region I/O
-
-    readonly ChannelReader<NpgsqlCommand>? CommandsInFlightReader;
-    internal readonly ChannelWriter<NpgsqlCommand>? CommandsInFlightWriter;
-
-    internal volatile int CommandsInFlightCount;
-
-    internal ManualResetValueTaskSource<object?> ReaderCompleted { get; } =
-        new() { RunContinuationsAsynchronously = true };
-
-    async Task MultiplexingReadLoop()
-    {
-        Debug.Assert(Settings.Multiplexing);
-        Debug.Assert(CommandsInFlightReader != null);
-
-        NpgsqlCommand? command = null;
-        var commandsRead = 0;
-
-        try
-        {
-            while (await CommandsInFlightReader.WaitToReadAsync().ConfigureAwait(false))
-            {
-                commandsRead = 0;
-                Debug.Assert(!InTransaction);
-
-                while (CommandsInFlightReader.TryRead(out command))
-                {
-                    commandsRead++;
-
-                    await ReadBuffer.Ensure(5, true).ConfigureAwait(false);
-
-                    // We have a resultset for the command - hand back control to the command (which will
-                    // return it to the user)
-                    command.TraceReceivedFirstResponse(DataSource.Configuration.TracingOptions);
-                    ReaderCompleted.Reset();
-                    command.ExecutionCompletion.SetResult(this);
-
-                    // Now wait until that command's reader is disposed. Note that RunContinuationsAsynchronously is
-                    // true, so that the user code calling NpgsqlDataReader.Dispose will not continue executing
-                    // synchronously here. The prevents issues if the code after the next command's execution
-                    // completion blocks.
-                    await new ValueTask(ReaderCompleted, ReaderCompleted.Version).ConfigureAwait(false);
-                    Debug.Assert(!InTransaction);
-                }
-
-                // Atomically update the commands in-flight counter, and check if it reached 0. If so, the
-                // connector is idle and can be returned.
-                // Note that this is racing with over-capacity writing, which can select any connector at any
-                // time (see MultiplexingWriteLoop), and we must make absolutely sure that if a connector is
-                // returned to the pool, it is *never* written to unless properly dequeued from the Idle channel.
-                if (Interlocked.Add(ref CommandsInFlightCount, -commandsRead) == 0)
-                {
-                    // There's a race condition where the continuation of an asynchronous multiplexing write may not
-                    // have executed yet, and the flush may still be in progress. We know all I/O has already
-                    // been sent - because the reader has already consumed the entire resultset. So we wait until
-                    // the connector's write lock has been released (long waiting will never occur here).
-                    SpinWait.SpinUntil(() => MultiplexAsyncWritingLock == 0 || IsBroken);
-
-                    ResetReadBuffer();
-                    DataSource.Return(this);
-                }
-            }
-
-            ConnectionLogger.LogTrace("Exiting multiplexing read loop", Id);
-        }
-        catch (Exception e)
-        {
-            Debug.Assert(IsBroken);
-
-            // Decrement the commands already dequeued from the in-flight counter
-            Interlocked.Add(ref CommandsInFlightCount, -commandsRead);
-
-            // When a connector is broken, the causing exception is stored on it. We fail commands with
-            // that exception - rather than the one thrown here - since the break may have happened during
-            // writing, and we want to bubble that one up.
-
-            // Drain any pending in-flight commands and fail them. Note that some have only been written
-            // to the buffer, and not sent to the server.
-            command?.ExecutionCompletion.SetException(_breakReason!);
-            try
-            {
-                while (true)
-                {
-                    var pendingCommand = await CommandsInFlightReader.ReadAsync().ConfigureAwait(false);
-
-                    // TODO: the exception we have here is sometimes just the result of the write loop breaking
-                    // the connector, so it doesn't represent the actual root cause.
-                    pendingCommand.ExecutionCompletion.SetException(new NpgsqlException("A previous command on this connection caused an error requiring all pending commands on this connection to be aborted", _breakReason!));
-                }
-            }
-            catch (ChannelClosedException)
-            {
-                // All good, drained to the channel and failed all commands
-            }
-
-            // "Return" the connector to the pool to for cleanup (e.g. update total connector count)
-            DataSource.Return(this);
-
-            ConnectionLogger.LogError(e, "Exception in multiplexing read loop", Id);
-        }
-
-        Debug.Assert(CommandsInFlightCount == 0);
-    }
-
-    #endregion
 
     #region Frontend message processing
 
@@ -1430,10 +1626,10 @@ public sealed partial class NpgsqlConnector
 
                 Debug.Assert(msg != null, "Message is null for code: " + messageCode);
 
-                // Reset flushed bytes after any RFQ or in between potentially long running operations.
+                // Rebase the cumulative buffer-end counter after any RFQ or in between potentially long-running operations.
                 // Just in case we'll hit that 15 exbibyte limit of a signed long...
                 if (messageCode is BackendMessageCode.ReadyForQuery or BackendMessageCode.CopyData or BackendMessageCode.NotificationResponse)
-                    ReadBuffer.ResetFlushedBytes();
+                    ReadBuffer.RebaseBufferEndPosition();
 
                 return msg;
             }
@@ -1624,17 +1820,8 @@ public sealed partial class NpgsqlConnector
         switch (newStatus)
         {
         case TransactionStatus.Idle:
-            return;
         case TransactionStatus.InTransactionBlock:
         case TransactionStatus.InFailedTransactionBlock:
-            // In multiplexing mode, we can't support transaction in SQL: the connector must be removed from the
-            // writable connectors list, otherwise other commands may get written to it. So the user must tell us
-            // about the transaction via BeginTransaction.
-            if (Connection is null)
-            {
-                Debug.Assert(Settings.Multiplexing);
-                ThrowHelper.ThrowNotSupportedException("In multiplexing mode, transactions must be started with BeginTransaction");
-            }
             return;
         case TransactionStatus.Pending:
             ThrowHelper.ThrowInvalidOperationException($"Internal Npgsql bug: invalid TransactionStatus {nameof(TransactionStatus.Pending)} received, should be frontend-only");
@@ -1658,15 +1845,20 @@ public sealed partial class NpgsqlConnector
     /// <summary>
     /// Returns whether SSL is being used for the connection
     /// </summary>
-    internal bool IsSecure { get; private set; }
+    internal bool IsSslEncrypted { get; private set; }
 
     /// <summary>
-    /// Returns whether SCRAM-SHA256 is being user for the connection
+    /// Returns whether GSS is being used for the connection
+    /// </summary>
+    internal bool IsGssEncrypted { get; private set; }
+
+    /// <summary>
+    /// Returns whether SCRAM-SHA256 is being used for the connection
     /// </summary>
     internal bool IsScram { get; private set; }
 
     /// <summary>
-    /// Returns whether SCRAM-SHA256-PLUS is being user for the connection
+    /// Returns whether SCRAM-SHA256-PLUS is being used for the connection
     /// </summary>
     internal bool IsScramPlus { get; private set; }
 
@@ -1682,19 +1874,14 @@ public sealed partial class NpgsqlConnector
         (sender, certificate, chain, sslPolicyErrors)
             => true;
 
-    static RemoteCertificateValidationCallback SslRootValidation(bool verifyFull, string? certRootPath, X509Certificate2? caCertificate)
+    static RemoteCertificateValidationCallback SslRootValidation(bool verifyFull, string? certRootPath, X509Certificate2Collection? caCertificates)
         => (_, certificate, chain, sslPolicyErrors) =>
         {
             if (certificate is null || chain is null)
                 return false;
 
-            // No errors here - no reason to check further
-            if (sslPolicyErrors == SslPolicyErrors.None)
-                return true;
-
-            // That's VerifyCA check and the only error is name mismatch - no reason to check further
-            if (!verifyFull && sslPolicyErrors == SslPolicyErrors.RemoteCertificateNameMismatch)
-                return true;
+            // Even if there was no error while validating, we have to check one more time with the provided certificate
+            // As this is the exact same behavior as libpq
 
             // That's VerifyFull check and we have name mismatch - no reason to check further
             if (verifyFull && sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
@@ -1704,17 +1891,20 @@ public sealed partial class NpgsqlConnector
 
             if (certRootPath is null)
             {
-                Debug.Assert(caCertificate is not null);
-                certs.Add(caCertificate);
+                Debug.Assert(caCertificates is { Count: > 0 });
+                certs.AddRange(caCertificates);
             }
             else
             {
-                Debug.Assert(caCertificate is null);
+                Debug.Assert(caCertificates is null or { Count: > 0 });
                 if (Path.GetExtension(certRootPath).ToUpperInvariant() != ".PFX")
                     certs.ImportFromPemFile(certRootPath);
 
                 if (certs.Count == 0)
-                    certs.Add(new X509Certificate2(certRootPath));
+                {
+                    // This is not a PEM certificate, probably PFX
+                    certs.Add(X509CertificateLoader.LoadPkcs12FromFile(certRootPath, null));
+                }
             }
 
             chain.ChainPolicy.CustomTrustStore.AddRange(certs);
@@ -1743,7 +1933,7 @@ public sealed partial class NpgsqlConnector
     internal void PerformImmediateUserCancellation()
     {
         var connection = Connection;
-        if (connection is null || connection.ConnectorBindingScope == ConnectorBindingScope.Reader || UserCancellationRequested)
+        if (connection is null || UserCancellationRequested)
             return;
 
         // Take the lock first to make sure there is no concurrent Break.
@@ -1811,6 +2001,8 @@ public sealed partial class NpgsqlConnector
             var cancellationTimeout = Settings.CancellationTimeout;
             if (PerformPostgresCancellation() && cancellationTimeout >= 0)
             {
+                // TODO: according to docs, we treat 0 timeout as infinite, yet we do not change the actual value
+                // We should revisit this here and in NpgsqlReadBuffer
                 if (cancellationTimeout > 0)
                 {
                     ReadBuffer.Timeout = TimeSpan.FromMilliseconds(cancellationTimeout);
@@ -1874,11 +2066,36 @@ public sealed partial class NpgsqlConnector
     void DoCancelRequest(int backendProcessId, int backendSecretKey)
     {
         Debug.Assert(State == ConnectorState.Closed);
+        var gssEncMode = GetGssEncMode(Settings);
 
         try
         {
-            RawOpen(Settings.SslMode, new NpgsqlTimeout(TimeSpan.FromSeconds(ConnectionTimeout)), false, CancellationToken.None)
-                .GetAwaiter().GetResult();
+            try
+            {
+                var timeout = new NpgsqlTimeout(TimeSpan.FromSeconds(ConnectionTimeout));
+                RawOpen(timeout, false,
+                        CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                SetupEncryption(Settings.SslMode, gssEncMode, timeout, false,
+                        CancellationToken.None).
+                    GetAwaiter().GetResult();
+            }
+            catch (Exception e) when (gssEncMode == GssEncryptionMode.Prefer)
+            {
+                ConnectionLogger.LogTrace(e, "Error while opening physical connection with GSS encryption, retrying without it");
+                Cleanup();
+
+                // If we hit an error with gss encryption
+                // Retry again without it
+                var timeout = new NpgsqlTimeout(TimeSpan.FromSeconds(ConnectionTimeout));
+                RawOpen(timeout, false,
+                        CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                SetupEncryption(Settings.SslMode, GssEncryptionMode.Disable, timeout, false,
+                        CancellationToken.None).
+                    GetAwaiter().GetResult();
+            }
+
             WriteCancelRequest(backendProcessId, backendSecretKey);
             Flush();
 
@@ -2069,14 +2286,16 @@ public sealed partial class NpgsqlConnector
     /// Note that fatal errors during the Open phase do *not* pass through here.
     /// </summary>
     /// <param name="reason">The exception that caused the break.</param>
+    /// <param name="markHostAsOfflineOnConnecting">Whether we treat host as down, even if we're still connecting to PostgreSQL instance.</param>
     /// <returns>The exception given in <paramref name="reason"/> for chaining calls.</returns>
-    internal Exception Break(Exception reason)
+    internal Exception Break(Exception reason, bool markHostAsOfflineOnConnecting = false)
     {
         Debug.Assert(!IsClosed);
 
         Monitor.Enter(SyncObj);
 
-        if (State == ConnectorState.Broken)
+        var state = State;
+        if (state == ConnectorState.Broken)
         {
             // We're already broken.
             // Exit SingleUseLock to unblock other threads (like cancellation).
@@ -2111,7 +2330,9 @@ public sealed partial class NpgsqlConnector
                 // Note we only set the cluster to offline and clear the pool if the connection is being broken (we're in this method),
                 // *and* the exception indicates that the PG cluster really is down; the latter includes any IO/timeout issue,
                 // but does not include e.g. authentication failure or timeouts with disabled cancellation.
+                // We also do not treat host as down if we're still connecting, as we might retry without GSS/TLS
                 if (reason is NpgsqlException { IsTransient: true } ne &&
+                    (state != ConnectorState.Connecting || markHostAsOfflineOnConnecting) &&
                     (ne.InnerException is not TimeoutException || Settings.CancellationTimeout != -1) ||
                     reason is PostgresException pe && PostgresErrorCodes.IsCriticalFailure(pe))
                 {
@@ -2121,7 +2342,7 @@ public sealed partial class NpgsqlConnector
 
                 var connection = Connection;
 
-                FullCleanup();
+                Cleanup();
 
                 if (connection is not null)
                 {
@@ -2135,11 +2356,9 @@ public sealed partial class NpgsqlConnector
                         // On the other hand leaving the state Open could indicate to the user that the connection is functional.
                         // (see https://github.com/npgsql/npgsql/issues/3705#issuecomment-839908772)
                         Connection = null;
-                        if (connection.ConnectorBindingScope != ConnectorBindingScope.None)
-                            Return();
+                        Return();
                         connection.EnlistedTransaction = null;
                         connection.Connector = null;
-                        connection.ConnectorBindingScope = ConnectorBindingScope.None;
                     }
 
                     connection.FullState = ConnectionState.Broken;
@@ -2159,19 +2378,6 @@ public sealed partial class NpgsqlConnector
     {
         lock (CleanupLock)
         {
-            if (Settings.Multiplexing)
-            {
-                FlagAsNotWritableForMultiplexing();
-
-                // Note that in multiplexing, this could be called from the read loop, while the write loop is
-                // writing into the channel. To make sure this race condition isn't a problem, the channel currently
-                // isn't set up with SingleWriter (since at this point it doesn't do anything).
-                CommandsInFlightWriter!.Complete();
-
-                // The connector's read loop has a continuation to observe and log any exception coming out
-                // (see Open)
-            }
-
             ConnectionLogger.LogTrace("Cleaning up connector", Id);
             Cleanup();
 
@@ -2193,7 +2399,8 @@ public sealed partial class NpgsqlConnector
     /// </remarks>
     void Cleanup()
     {
-        if (_stream is SslStream sslStream)
+        var sslStream = _stream as SslStream;
+        if (sslStream is not null)
         {
             try
             {
@@ -2206,6 +2413,19 @@ public sealed partial class NpgsqlConnector
             {
                 // ignored
             }
+        }
+
+        // After we access SslStream.RemoteCertificate (like for SASLSha256Plus)
+        // SslStream will no longer dispose it for us automatically
+        // Which is why we have to do it ourselves before disposing the stream
+        // As otherwise accessing RemoteCertificate will throw an exception
+        try
+        {
+            sslStream?.RemoteCertificate?.Dispose();
+        }
+        catch
+        {
+            // ignored
         }
 
         try
@@ -2262,18 +2482,21 @@ public sealed partial class NpgsqlConnector
         PostgresParameters.Clear();
         _currentCommand = null;
 
-        if (_certificate is not null)
-        {
-            _certificate.Dispose();
-            _certificate = null;
-        }
+        _certificates?.ForEach(x => x.Dispose());
+        _certificates = null;
     }
 
+    [MemberNotNull(nameof(_resetWithoutDeallocateMessage))]
     void GenerateResetMessage()
     {
+        // Generate a reset message that resets connection state without using DISCARD ALL.
+        // This is used in two scenarios:
+        // 1. When closing a pooled connection that has prepared statements (DISCARD ALL would deallocate them)
+        // 2. When closing a connection within an enlisted System.Transactions transaction (DISCARD ALL cannot
+        //    run inside a transaction block, but its component commands can)
         var sb = new StringBuilder("SET SESSION AUTHORIZATION DEFAULT;RESET ALL;");
         _resetWithoutDeallocateResponseCount = 2;
-        if (DatabaseInfo.SupportsCloseAll)
+        if (DatabaseInfo.SupportsCloseAll && Settings.EnableCloseAll)
         {
             sb.Append("CLOSE ALL;");
             _resetWithoutDeallocateResponseCount++;
@@ -2288,12 +2511,12 @@ public sealed partial class NpgsqlConnector
             sb.Append("SELECT pg_advisory_unlock_all();");
             _resetWithoutDeallocateResponseCount += 2;
         }
-        if (DatabaseInfo.SupportsDiscardSequences)
+        if (DatabaseInfo.SupportsDiscardSequences && Settings.EnableDiscardSequences)
         {
             sb.Append("DISCARD SEQUENCES;");
             _resetWithoutDeallocateResponseCount++;
         }
-        if (DatabaseInfo.SupportsDiscardTemp)
+        if (DatabaseInfo.SupportsDiscardTemp && Settings.EnableDiscardTemp)
         {
             sb.Append("DISCARD TEMP");
             _resetWithoutDeallocateResponseCount++;
@@ -2312,8 +2535,6 @@ public sealed partial class NpgsqlConnector
     /// </summary>
     internal async Task Reset(bool async)
     {
-        bool endBindingScope;
-
         // We start user action in case a keeplive happens concurrently, or a concurrent user command (bug)
         using (StartUserAction(attemptPgCancellation: false))
         {
@@ -2330,21 +2551,17 @@ public sealed partial class NpgsqlConnector
             switch (TransactionStatus)
             {
             case TransactionStatus.Idle:
-                // There is an undisposed transaction on multiplexing connection
-                endBindingScope = Connection?.ConnectorBindingScope == ConnectorBindingScope.Transaction;
                 break;
             case TransactionStatus.Pending:
                 // BeginTransaction() was called, but was left in the write buffer and not yet sent to server.
                 // Just clear the transaction state.
                 ProcessNewTransactionStatus(TransactionStatus.Idle);
                 ClearTransaction();
-                endBindingScope = true;
                 break;
             case TransactionStatus.InTransactionBlock:
             case TransactionStatus.InFailedTransactionBlock:
                 await Rollback(async).ConfigureAwait(false);
                 ClearTransaction();
-                endBindingScope = true;
                 break;
             default:
                 ThrowHelper.ThrowInvalidOperationException($"Internal Npgsql bug: unexpected value {TransactionStatus} of enum {nameof(TransactionStatus)}. Please file a bug.");
@@ -2363,19 +2580,42 @@ public sealed partial class NpgsqlConnector
                 {
                     // There are no prepared statements.
                     // We simply send DISCARD ALL which is more efficient than sending the above messages separately
-                    PrependInternalMessage(PregeneratedMessages.DiscardAll, 2);
+                    if (Settings.EnableDiscardAll)
+                        PrependInternalMessage(PregeneratedMessages.DiscardAll, 2);
                 }
             }
 
             DataReader.UnbindIfNecessary();
         }
+    }
 
-        if (endBindingScope)
+    /// <summary>
+    /// Called when a pooled connection with an enlisted System.Transactions transaction is closed.
+    /// Since we're inside a transaction block, we cannot send DISCARD ALL;
+    /// we prepend a reset message that only includes commands that can safely run within a transaction.
+    /// </summary>
+    internal void ResetWithinEnlistedTransaction()
+    {
+        // We start user action in case a keeplive happens concurrently, or a concurrent user command (bug)
+        using var _ = StartUserAction(attemptPgCancellation: false);
+
+        // Our buffer may contain unsent prepended messages, so clear it out.
+        WriteBuffer.Clear();
+        PendingPrependedResponses = 0;
+
+        ResetReadBuffer();
+
+        if (_sendResetOnClose)
         {
-            // Connection is null if a connection enlisted in a TransactionScope was closed before the
-            // TransactionScope completed - the connector is still enlisted, but has no connection.
-            Connection?.EndBindingScope(ConnectorBindingScope.Transaction);
+            if (_resetWithoutDeallocateMessage is null)
+            {
+                GenerateResetMessage();
+            }
+
+            PrependInternalMessage(_resetWithoutDeallocateMessage, _resetWithoutDeallocateResponseCount);
         }
+
+        DataReader.UnbindIfNecessary();
     }
 
     /// <summary>
@@ -2385,7 +2625,6 @@ public sealed partial class NpgsqlConnector
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     void ResetReadBuffer()
     {
-        LongRunningConnection = false;
         if (_origReadBuffer != null)
         {
             Debug.Assert(_origReadBuffer.ReadBytesLeft == 0);
@@ -2418,14 +2657,18 @@ public sealed partial class NpgsqlConnector
 
     #region Locking
 
-    internal UserAction StartUserAction(CancellationToken cancellationToken = default, bool attemptPgCancellation = true)
-        => StartUserAction(ConnectorState.Executing, command: null, cancellationToken, attemptPgCancellation);
+    internal UserAction StartUserAction(
+        CancellationToken cancellationToken = default,
+        bool attemptPgCancellation = true,
+        TimeSpan? timeout = null)
+        => StartUserAction(ConnectorState.Executing, command: null, cancellationToken, attemptPgCancellation, timeout);
 
     internal UserAction StartUserAction(
         ConnectorState newState,
         CancellationToken cancellationToken = default,
-        bool attemptPgCancellation = true)
-        => StartUserAction(newState, command: null, cancellationToken, attemptPgCancellation);
+        bool attemptPgCancellation = true,
+        TimeSpan? timeout = null)
+        => StartUserAction(newState, command: null, cancellationToken, attemptPgCancellation, timeout);
 
     /// <summary>
     /// Starts a user action. This makes sure that another action isn't already in progress, handles synchronization with keepalive,
@@ -2446,11 +2689,17 @@ public sealed partial class NpgsqlConnector
     /// elapsed. If <see langword="false" />, PostgreSQL cancellation will be skipped and client-socket cancellation will occur
     /// immediately.
     /// </param>
+    /// <param name="timeout">
+    /// The timeout of the user action's reads and writes, for user actions with a timeout setting of their own (replication
+    /// connections). It has to be positive and fit into an int of milliseconds, or be infinite. Without it, the command's
+    /// <see cref="NpgsqlCommand.CommandTimeout"/> applies, or the connection string's if there is no command.
+    /// </param>
     internal UserAction StartUserAction(
         ConnectorState newState,
         NpgsqlCommand? command,
         CancellationToken cancellationToken = default,
-        bool attemptPgCancellation = true)
+        bool attemptPgCancellation = true,
+        TimeSpan? timeout = null)
     {
         // If keepalive is enabled, we must protect state transitions with a lock.
         // This will make the keepalive abort safely if a user query is in progress, and make
@@ -2458,11 +2707,11 @@ public sealed partial class NpgsqlConnector
         // If keepalive isn't enabled, we don't use the lock and rely only on the connector's
         // state (updated via Interlocked.Exchange) to detect concurrent use, on a best-effort basis.
         return _isKeepAliveEnabled
-            ? DoStartUserActionWithKeepAlive(newState, command, cancellationToken, attemptPgCancellation)
-            : DoStartUserAction(newState, command, cancellationToken, attemptPgCancellation);
+            ? DoStartUserActionWithKeepAlive(newState, command, cancellationToken, attemptPgCancellation, timeout)
+            : DoStartUserAction(newState, command, cancellationToken, attemptPgCancellation, timeout);
 
         UserAction DoStartUserAction(ConnectorState newState, NpgsqlCommand? command,
-            CancellationToken cancellationToken, bool attemptPgCancellation)
+            CancellationToken cancellationToken, bool attemptPgCancellation, TimeSpan? timeout)
         {
             switch (State)
             {
@@ -2499,16 +2748,18 @@ public sealed partial class NpgsqlConnector
 
             StartCancellableOperation(cancellationToken, attemptPgCancellation);
 
-            // We reset the ReadBuffer.Timeout for every user action, so it wouldn't leak from the previous query or action
+            // We reset the ReadBuffer.Timeout and WriteBuffer.Timeout for every user action, so it wouldn't leak from the previous query or action
             // For example, we might have successfully cancelled the previous query (so the connection is not broken)
-            // But the next time, we call the Prepare, which doesn't set it's own timeout
-            ReadBuffer.Timeout = TimeSpan.FromSeconds(command?.CommandTimeout ?? Settings.CommandTimeout);
+            // But the next time, we call the Prepare, which doesn't set its own timeout
+            var timeoutSeconds = command?.CommandTimeout ?? Settings.CommandTimeout;
+            ReadBuffer.Timeout = WriteBuffer.Timeout =
+                timeout ?? (timeoutSeconds > 0 ? TimeSpan.FromSeconds(timeoutSeconds) : Timeout.InfiniteTimeSpan);
 
             return new UserAction(this);
         }
 
         UserAction DoStartUserActionWithKeepAlive(ConnectorState newState, NpgsqlCommand? command,
-            CancellationToken cancellationToken, bool attemptPgCancellation)
+            CancellationToken cancellationToken, bool attemptPgCancellation, TimeSpan? timeout)
         {
             lock (SyncObj)
             {
@@ -2526,7 +2777,7 @@ public sealed partial class NpgsqlConnector
                 try
                 {
                     // Check that the connector is ready.
-                    return DoStartUserAction(newState, command, cancellationToken, attemptPgCancellation);
+                    return DoStartUserAction(newState, command, cancellationToken, attemptPgCancellation, timeout);
                 }
                 catch (Exception ex) when (ex is not NpgsqlOperationInProgressException)
                 {
@@ -2637,12 +2888,15 @@ public sealed partial class NpgsqlConnector
         await Flush(async, cancellationToken).ConfigureAwait(false);
 
         var keepaliveMs = Settings.KeepAlive * 1000;
+        var isTimeoutInfinite = timeout <= 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var timeoutForKeepalive = _isKeepAliveEnabled && (timeout <= 0 || keepaliveMs < timeout);
-            ReadBuffer.Timeout = TimeSpan.FromMilliseconds(timeoutForKeepalive ? keepaliveMs : timeout);
+            var timeoutForKeepalive = _isKeepAliveEnabled && (isTimeoutInfinite || keepaliveMs < timeout);
+            ReadBuffer.Timeout = timeoutForKeepalive
+                ? TimeSpan.FromMilliseconds(keepaliveMs)
+                : isTimeoutInfinite ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(timeout);
             try
             {
                 var msg = await ReadMessageWithNotifications(async).ConfigureAwait(false);
@@ -2702,7 +2956,11 @@ public sealed partial class NpgsqlConnector
             }
 
             if (timeout > 0)
+            {
                 timeout -= (keepaliveMs + (int)Stopwatch.GetElapsedTime(keepaliveStartTimestamp).TotalMilliseconds);
+                // Make sure we don't accidentally set -1 as a timeout (because it's infinite)
+                timeout = Math.Max(timeout, 0);
+            }
         }
     }
 
@@ -2799,8 +3057,6 @@ public sealed partial class NpgsqlConnector
         switch (name)
         {
         case "standard_conforming_strings":
-            if (value != "on" && Settings.Multiplexing)
-                throw Break(new NotSupportedException("standard_conforming_strings must be on with multiplexing"));
             UseConformingStrings = value == "on";
             return;
 
@@ -2833,6 +3089,27 @@ public sealed partial class NpgsqlConnector
         }
 
         return null;
+    }
+
+    internal Activity? TraceCopyStart(string copyCommand, string operation)
+    {
+        Activity? activity = null;
+        if (NpgsqlActivitySource.IsEnabled)
+        {
+            var tracingOptions = DataSource.Configuration.TracingOptions;
+
+            if (tracingOptions.CopyOperationFilter?.Invoke(copyCommand) ?? true)
+            {
+                var spanName = tracingOptions.CopyOperationSpanNameProvider?.Invoke(copyCommand);
+                activity = NpgsqlActivitySource.CopyStart(copyCommand, this, spanName, operation);
+
+                if (activity != null)
+                {
+                    tracingOptions.CopyOperationEnrichmentCallback?.Invoke(activity, copyCommand);
+                }
+            }
+        }
+        return activity;
     }
 
     #endregion Misc
@@ -2936,6 +3213,13 @@ enum DataRowLoadingMode
     /// Skip DataRow messages altogether
     /// </summary>
     Skip
+}
+
+enum GssEncryptionResult
+{
+    GetCredentialFailure,
+    NegotiateFailure,
+    Success
 }
 
 #endregion

@@ -1,11 +1,11 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using Npgsql.Replication;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsqlTypes;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 [Explicit("Flakiness")]
 public class PhysicalReplicationTests : SafeReplicationTestBase<PhysicalReplicationConnection>
@@ -90,14 +90,14 @@ public class PhysicalReplicationTests : SafeReplicationTestBase<PhysicalReplicat
                 // other transactions possibly from system processes can
                 // interfere here, inserting additional messages, but more
                 // likely we'll get everything in one big chunk.
-                Assert.True(await messages.MoveNextAsync());
+                Assert.That(await messages.MoveNextAsync());
                 var message = messages.Current;
                 Assert.That(message.WalStart, Is.EqualTo(info.XLogPos));
                 Assert.That(message.WalEnd, Is.GreaterThan(message.WalStart));
                 Assert.That(message.Data.Length, Is.GreaterThan(0));
 
                 streamingCts.Cancel();
-                var exception = Assert.ThrowsAsync(Is.AssignableTo<OperationCanceledException>(), async () => await messages.MoveNextAsync());
+                var exception = await Assert.ThrowsAsync(Is.AssignableTo<OperationCanceledException>(), async () => await messages.MoveNextAsync());
                 if (c.PostgreSqlVersion < Version.Parse("9.4"))
                 {
                     Assert.That(exception, Has.InnerException.InstanceOf<PostgresException>()
@@ -128,14 +128,14 @@ public class PhysicalReplicationTests : SafeReplicationTestBase<PhysicalReplicat
             // other transactions possibly from system processes can
             // interfere here, inserting additional messages, but more
             // likely we'll get everything in one big chunk.
-            Assert.True(await messages.MoveNextAsync());
+            Assert.That(await messages.MoveNextAsync());
             var message = messages.Current;
             Assert.That(message.WalStart, Is.EqualTo(info.XLogPos));
             Assert.That(message.WalEnd, Is.GreaterThan(message.WalStart));
             Assert.That(message.Data.Length, Is.GreaterThan(0));
 
             streamingCts.Cancel();
-            var exception = Assert.ThrowsAsync(Is.AssignableTo<OperationCanceledException>(), async () => await messages.MoveNextAsync());
+            var exception = await Assert.ThrowsAsync(Is.AssignableTo<OperationCanceledException>(), async () => await messages.MoveNextAsync());
             if (c.PostgreSqlVersion < Version.Parse("9.4"))
             {
                 Assert.That(exception, Has.InnerException.InstanceOf<PostgresException>()

@@ -1,19 +1,26 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.Util;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 sealed class UnpooledDataSource(NpgsqlConnectionStringBuilder settings, NpgsqlDataSourceConfiguration dataSourceConfig)
-    : NpgsqlDataSource(settings, dataSourceConfig)
+    : NpgsqlDataSource(settings, dataSourceConfig, reportMetrics: true)
 {
     volatile int _numConnectors;
 
     internal override (int Total, int Idle, int Busy) Statistics => (_numConnectors, 0, _numConnectors);
 
     internal override bool OwnsConnectors => true;
+
+    internal override bool NeedsRefresh()
+    {
+        return false;
+    }
+
+    internal override bool Refresh() => throw new System.NotImplementedException();
 
     internal override async ValueTask<NpgsqlConnector> Get(
         NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
@@ -32,9 +39,15 @@ sealed class UnpooledDataSource(NpgsqlConnectionStringBuilder settings, NpgsqlDa
         return false;
     }
 
+    internal override bool TryGetIdleConnector(NpgsqlConnectionStringBuilder originalConnString, out NpgsqlConnector? connector) => throw new System.NotImplementedException();
+
     internal override ValueTask<NpgsqlConnector?> OpenNewConnector(
         NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
         => new((NpgsqlConnector?)null);
+
+    internal override ValueTask<NpgsqlConnector?> OpenNewConnector(NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken,
+        NpgsqlConnectionStringBuilder settings) =>
+        throw new System.NotImplementedException();
 
     internal override void Return(NpgsqlConnector connector)
     {

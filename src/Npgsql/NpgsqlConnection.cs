@@ -5,7 +5,6 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -14,12 +13,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Transactions;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.TypeMapping;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.TypeMapping;
+using YBNpgsql.Util;
 using IsolationLevel = System.Data.IsolationLevel;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// This class represents a connection to a PostgreSQL server.
@@ -46,8 +45,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     ConnectionState _fullState;
 
     /// <summary>
-    /// The physical connection to the database. This is <see langword="null"/> when the connection is closed,
-    /// and also when it is open in multiplexing mode and unbound (e.g. not in a transaction).
+    /// The physical connection to the database. This is <see langword="null"/> when the connection is closed.
     /// </summary>
     internal NpgsqlConnector? Connector { get; set; }
 
@@ -80,13 +78,13 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// The global type mapper, which contains defaults used by all new connections.
     /// Modify mappings on this mapper to affect your entire application.
     /// </summary>
-    [Obsolete("Global-level type mapping has been replaced with data source mapping, see the 7.0 release notes.")]
+    [Obsolete("Global-level type mapping has been replaced with data source mapping, see the 7.0 release notes at https://www.npgsql.org/doc/release-notes/7.0.html#managing-type-mappings-at-the-connection-level-is-no-longer-supported for more information.")]
     public static INpgsqlTypeMapper GlobalTypeMapper => TypeMapping.GlobalTypeMapper.Instance;
 
     /// <summary>
-    /// Connection-level type mapping is no longer supported. See the 7.0 release notes for configuring type mapping on NpgsqlDataSource.
+    /// Connection-level type mapping is no longer supported. See the 7.0 release notes at https://www.npgsql.org/doc/release-notes/7.0.html#managing-type-mappings-at-the-connection-level-is-no-longer-supported for configuring type mapping on NpgsqlDataSource.
     /// </summary>
-    [Obsolete("Connection-level type mapping is no longer supported. See the 7.0 release notes for configuring type mapping on NpgsqlDataSource.", true)]
+    [Obsolete("Connection-level type mapping is no longer supported. See the 7.0 release notes at https://www.npgsql.org/doc/release-notes/7.0.html#managing-type-mappings-at-the-connection-level-is-no-longer-supported for configuring type mapping on NpgsqlDataSource.", true)]
     public INpgsqlTypeMapper TypeMapper
         => throw new NotSupportedException();
 
@@ -95,18 +93,12 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <summary>
     /// The default TCP/IP port for PostgreSQL.
     /// </summary>
-    public const int DefaultPort = 5432;
+    public const int DefaultPort = 5433;
 
     /// <summary>
     /// Maximum value for connection timeout.
     /// </summary>
     internal const int TimeoutLimit = 1024;
-
-    /// <summary>
-    /// Tracks when this connection was bound to a physical connector (e.g. at open-time, when a transaction
-    /// was started...).
-    /// </summary>
-    internal ConnectorBindingScope ConnectorBindingScope { get; set; }
 
     ILogger _connectionLogger = default!; // Initialized in Open, shouldn't be used otherwise
 
@@ -139,7 +131,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
 
         Connector = connector;
         connector.Connection = this;
-        ConnectorBindingScope = ConnectorBindingScope.Connection;
         FullState = ConnectionState.Open;
     }
 
@@ -168,14 +159,24 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <returns>A task representing the asynchronous operation.</returns>
     public override Task OpenAsync(CancellationToken cancellationToken) => Open(async: true, cancellationToken);
 
+    static readonly object SetupDataSourceLock = new();
     void SetupDataSource()
     {
-        // Fast path: a pool already corresponds to this exact version of the connection string.
-        if (PoolManager.Pools.TryGetValue(_connectionString, out _dataSource))
+        // A pool already corresponds to this version of string but also needs Refresh
+
+        lock (SetupDataSourceLock)
         {
-            Settings = _dataSource.Settings;  // Great, we already have a pool
-            return;
+            if (PoolManager.Pools.TryGetValue(_connectionString, out _dataSource))
+            {
+                if (_dataSource.NeedsRefresh())
+                {
+                    _dataSource.Refresh();
+                }
+                Settings = _dataSource.Settings;  // Great, we already have a pool
+                return;
+            }
         }
+
 
         // Connection string hasn't been seen before. Check for empty and parse (slow one-time path).
         if (_connectionString == string.Empty)
@@ -195,17 +196,23 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         // Note that we remove TargetSessionAttributes to make all connection strings that are otherwise identical point to the same pool.
         var canonical = settings.ConnectionStringForMultipleHosts;
 
-        if (PoolManager.Pools.TryGetValue(canonical, out _dataSource))
+        lock (SetupDataSourceLock)
         {
-            // If this is a multi-host data source and the user specified a TargetSessionAttributes, create a wrapper in front of the
-            // MultiHostDataSource with that TargetSessionAttributes.
-            if (_dataSource is NpgsqlMultiHostDataSource multiHostDataSource && settings.TargetSessionAttributesParsed.HasValue)
-                _dataSource = multiHostDataSource.WithTargetSession(settings.TargetSessionAttributesParsed.Value);
-
-            // The pool was found, but only under the canonical key - we're using a different version
-            // for the first time. Map it via our own key for next time.
-            _dataSource = PoolManager.Pools.GetOrAdd(_connectionString, _dataSource);
-            return;
+            if (PoolManager.Pools.TryGetValue(canonical, out _dataSource))
+            {
+                if (_dataSource.NeedsRefresh())
+                {
+                    _dataSource.Refresh();
+                }
+                // If this is a multi-host data source and the user specified a TargetSessionAttributes, create a wrapper in front of the
+                // MultiHostDataSource with that TargetSessionAttributes.
+                if (_dataSource is NpgsqlMultiHostDataSource multiHostDataSource && settings.TargetSessionAttributesParsed.HasValue)
+                    _dataSource = multiHostDataSource.WithTargetSession(settings.TargetSessionAttributesParsed.Value);
+                // The pool was found, but only under the canonical key - we're using a different version
+                // for the first time. Map it via our own key for next time.
+                _dataSource = PoolManager.Pools.GetOrAdd(_connectionString, _dataSource);
+                return;
+            }
         }
 
         // Really unseen, need to create a new pool
@@ -220,20 +227,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         _cloningInstantiator = s => new NpgsqlConnection(s);
 
         _dataSource = PoolManager.Pools.GetOrAdd(canonical, newDataSource);
-        if (_dataSource == newDataSource)
-        {
-            Debug.Assert(_dataSource is not MultiHostDataSourceWrapper);
-            // If the pool we created was the one that ended up being stored we need to increment the appropriate counter.
-            // Avoids a race condition where multiple threads will create a pool but only one will be stored.
-            if (_dataSource is NpgsqlMultiHostDataSource multiHostConnectorPool)
-                foreach (var hostPool in multiHostConnectorPool.Pools)
-                    NpgsqlEventSource.Log.DataSourceCreated(hostPool);
-            else
-            {
-                NpgsqlEventSource.Log.DataSourceCreated(newDataSource);
-            }
-        }
-        else
+        if (_dataSource != newDataSource)
             newDataSource.Dispose();
 
         // If this is a multi-host data source and the user specified a TargetSessionAttributes, create a wrapper in front of the
@@ -260,37 +254,10 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         if (_connectionLogger.IsEnabled(LogLevel.Trace))
             LogMessages.OpeningConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString);
 
-        if (Settings.Multiplexing)
-        {
-            if (Settings.Enlist && Transaction.Current != null)
-            {
-                // TODO: Keep in mind that the TransactionScope can be disposed
-                ThrowHelper.ThrowNotSupportedException();
-            }
-
-            // We're opening in multiplexing mode, without a transaction. We don't actually do anything.
-
-            // If we've never connected with this connection string, open a physical connector in order to generate
-            // any exception (bad user/password, IP address...). This reproduces the standard error behavior.
-            if (!_dataSource.IsBootstrapped)
-            {
-                FullState = ConnectionState.Connecting;
-                return PerformMultiplexingStartupCheck(async, cancellationToken);
-            }
-
-            if (_connectionLogger.IsEnabled(LogLevel.Debug))
-                LogMessages.OpenedMultiplexingConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString);
-            FullState = ConnectionState.Open;
-
-            return Task.CompletedTask;
-        }
-
         return OpenAsync(async, cancellationToken);
 
         async Task OpenAsync(bool async, CancellationToken cancellationToken)
         {
-            Debug.Assert(!Settings.Multiplexing);
-
             FullState = ConnectionState.Connecting;
             NpgsqlConnector? connector = null;
             try
@@ -315,7 +282,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
                 Debug.Assert(connector.Connection is null,
                     $"Connection for opened connector '{Connector?.Id.ToString() ?? "???"}' is bound to another connection");
 
-                ConnectorBindingScope = ConnectorBindingScope.Connection;
                 connector.Connection = this;
                 Connector = connector;
 
@@ -323,12 +289,11 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
                     EnlistTransaction(enlistToTransaction);
 
                 LogMessages.OpenedConnection(_connectionLogger, Host!, Port, Database, _userFacingConnectionString, connector.Id);
-                FullState = ConnectionState.Open;
+                   FullState = ConnectionState.Open;
             }
             catch
             {
                 FullState = ConnectionState.Closed;
-                ConnectorBindingScope = ConnectorBindingScope.None;
                 Connector = null;
                 EnlistedTransaction = null;
 
@@ -342,25 +307,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             }
         }
 
-        async Task PerformMultiplexingStartupCheck(bool async, CancellationToken cancellationToken)
-        {
-            try
-            {
-                var timeout = new NpgsqlTimeout(TimeSpan.FromSeconds(ConnectionTimeout));
-
-                _ = await StartBindingScope(ConnectorBindingScope.Connection, timeout, async, cancellationToken).ConfigureAwait(false);
-                EndBindingScope(ConnectorBindingScope.Connection);
-
-                LogMessages.OpenedMultiplexingConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString);
-
-                FullState = ConnectionState.Open;
-            }
-            catch
-            {
-                FullState = ConnectionState.Closed;
-                throw;
-            }
-        }
     }
 
     #endregion Open / Init
@@ -630,39 +576,43 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <returns>A <see cref="NpgsqlTransaction"/> object representing the new transaction.</returns>
     /// <remarks>Nested transactions are not supported.</remarks>
     public new NpgsqlTransaction BeginTransaction(IsolationLevel level)
-        => BeginTransaction(async: false, level, CancellationToken.None).GetAwaiter().GetResult();
+        => BeginTransaction(level, NpgsqlTransactionOptions.None);
 
-    async ValueTask<NpgsqlTransaction> BeginTransaction(bool async, IsolationLevel level, CancellationToken cancellationToken)
+    /// <summary>
+    /// Begins a database transaction with the specified isolation level and options.
+    /// </summary>
+    /// <param name="level">The isolation level under which the transaction should run.</param>
+    /// <param name="options">Npgsql-specific options under which the transaction should run, e.g. read-only or deferrable.</param>
+    /// <returns>A <see cref="NpgsqlTransaction"/> object representing the new transaction.</returns>
+    /// <remarks>
+    /// Nested transactions are not supported.
+    /// Note that there's no single-argument <c>options</c>-only overload: combined with the existing <see cref="IsolationLevel"/>
+    /// overloads, that would make calls like <c>BeginTransaction(default)</c> ambiguous.
+    /// </remarks>
+    public NpgsqlTransaction BeginTransaction(IsolationLevel level, NpgsqlTransactionOptions options)
+        => BeginTransaction(async: false, level, options, CancellationToken.None).GetAwaiter().GetResult();
+
+    async ValueTask<NpgsqlTransaction> BeginTransaction(bool async, IsolationLevel level, NpgsqlTransactionOptions options, CancellationToken cancellationToken)
     {
         if (level == IsolationLevel.Chaos)
             ThrowHelper.ThrowNotSupportedException($"Unsupported IsolationLevel: {nameof(IsolationLevel.Chaos)}");
 
         CheckReady();
-        if (Connector is { InTransaction: true })
+        var connector = Connector;
+        if (connector is { InTransaction: true })
             ThrowHelper.ThrowInvalidOperationException("A transaction is already in progress; nested/concurrent transactions aren't supported.");
 
         // There was a committed/rolled back transaction, but it was not disposed
-        var connector = ConnectorBindingScope == ConnectorBindingScope.Transaction
-            ? Connector
-            : await StartBindingScope(ConnectorBindingScope.Transaction, NpgsqlTimeout.Infinite, async, cancellationToken).ConfigureAwait(false);
 
         Debug.Assert(connector != null);
 
-        try
-        {
-            // Note that beginning a transaction doesn't actually send anything to the backend (only prepends).
-            // But we start a user action to check the cancellation token and generate exceptions
-            using var _ = connector.StartUserAction(cancellationToken);
+        // Note that beginning a transaction doesn't actually send anything to the backend (only prepends).
+        // But we start a user action to check the cancellation token and generate exceptions
+        using var _ = connector.StartUserAction(cancellationToken);
 
-            connector.Transaction ??= new NpgsqlTransaction(connector);
-            connector.Transaction.Init(level);
-            return connector.Transaction;
-        }
-        catch
-        {
-            EndBindingScope(ConnectorBindingScope.Transaction);
-            throw;
-        }
+        connector.Transaction ??= new NpgsqlTransaction(connector);
+        connector.Transaction.Init(level, options);
+        return connector.Transaction;
     }
 
     /// <summary>
@@ -705,16 +655,26 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// Nested transactions are not supported.
     /// </remarks>
     public new ValueTask<NpgsqlTransaction> BeginTransactionAsync(IsolationLevel level, CancellationToken cancellationToken = default)
-        => BeginTransaction(async: true, level, cancellationToken);
+        => BeginTransactionAsync(level, NpgsqlTransactionOptions.None, cancellationToken);
+
+    /// <summary>
+    /// Asynchronously begins a database transaction with the specified isolation level and options.
+    /// </summary>
+    /// <param name="level">The isolation level under which the transaction should run.</param>
+    /// <param name="options">Npgsql-specific options under which the transaction should run, e.g. read-only or deferrable.</param>
+    /// <param name="cancellationToken">
+    /// An optional token to cancel the asynchronous operation. The default value is <see cref="CancellationToken.None"/>.
+    /// </param>
+    /// <returns>A task whose <see cref="ValueTask{T}.Result"/> property is an object representing the new transaction.</returns>
+    /// <remarks>Nested transactions are not supported.</remarks>
+    public ValueTask<NpgsqlTransaction> BeginTransactionAsync(IsolationLevel level, NpgsqlTransactionOptions options, CancellationToken cancellationToken = default)
+        => BeginTransaction(async: true, level, options, cancellationToken);
 
     /// <summary>
     /// Enlist transaction.
     /// </summary>
     public override void EnlistTransaction(Transaction? transaction)
     {
-        if (Settings.Multiplexing)
-            throw new NotSupportedException("Ambient transactions aren't yet implemented for multiplexing");
-
         if (EnlistedTransaction != null)
         {
             if (EnlistedTransaction.Equals(transaction))
@@ -733,14 +693,11 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         }
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Transaction);
+        var connector = Connector!;
 
         EnlistedTransaction = transaction;
         if (transaction == null)
-        {
-            EndBindingScope(ConnectorBindingScope.Transaction);
             return;
-        }
 
         // Until #1378 is implemented, we have no recovery, and so no need to enlist as a durable resource manager
         // (or as promotable single phase).
@@ -754,7 +711,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         EnlistedTransaction = transaction;
 
         LogMessages.EnlistedVolatileResourceManager(
-            Connector!.LoggingConfiguration.TransactionLogger,
+            connector.LoggingConfiguration.TransactionLogger,
             transaction.TransactionInformation.LocalIdentifier,
             connector.Id);
     }
@@ -807,28 +764,12 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             throw new ArgumentOutOfRangeException("Unknown connection state: " + FullState);
         }
 
-        // TODO: The following shouldn't exist - we need to flow down the regular path to close any
-        // open reader / COPY. See test CloseDuringRead with multiplexing.
-        if (Settings.Multiplexing && ConnectorBindingScope == ConnectorBindingScope.None)
-        {
-            // TODO: Consider falling through to the regular reset logic. This adds some unneeded conditions
-            // and assignment but actual perf impact should be negligible (measure).
-            Debug.Assert(Connector == null);
-            ReleaseCloseLock();
-
-            FullState = ConnectionState.Closed;
-            LogMessages.ClosedMultiplexingConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString);
-
-            return Task.CompletedTask;
-        }
-
         return CloseAsync(async);
     }
 
     async Task CloseAsync(bool async)
     {
         Debug.Assert(Connector != null);
-        Debug.Assert(ConnectorBindingScope != ConnectorBindingScope.None);
 
         try
         {
@@ -839,16 +780,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             {
                 // This method could re-enter connection.Close() due to an underlying connection failure.
                 await connector.CloseOngoingOperations(async).ConfigureAwait(false);
-
-                if (ConnectorBindingScope == ConnectorBindingScope.None)
-                {
-                    Debug.Assert(Settings.Multiplexing);
-                    Debug.Assert(Connector is null);
-
-                    FullState = ConnectionState.Closed;
-                    LogMessages.ClosedMultiplexingConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString);
-                    return;
-                }
             }
 
             Debug.Assert(connector.IsReady || connector.IsBroken, $"Connector is not ready or broken during close, it's {connector.State}");
@@ -857,14 +788,13 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
 
             if (EnlistedTransaction != null)
             {
-                // A System.Transactions transaction is still in progress
-
-                connector.Connection = null;
-
-                // Close the connection and disconnect it from the resource manager but leave the
+                // A System.Transactions transaction is still in progress.
+                // Close the connection and disconnect it from the resource manager and reset the connector, but leave the
                 // connector in an enlisted pending list in the data source. If another connection is opened within
                 // the same transaction scope, we will reuse this connector to avoid escalating to a distributed
-                // transaction
+                // transaction.
+                connector.ResetWithinEnlistedTransaction();
+                connector.Connection = null;
                 _dataSource?.AddPendingEnlistedConnector(connector, EnlistedTransaction);
 
                 EnlistedTransaction = null;
@@ -874,7 +804,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
                 if (Settings.Pooling)
                 {
                     // Clear the buffer, roll back any pending transaction and prepend a reset message if needed
-                    // Also returns the connector to the pool, if there is an open transaction and multiplexing is on
                     // Note that we're doing this only for pooled connections
                     await connector.Reset(async).ConfigureAwait(false);
                 }
@@ -885,23 +814,16 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
                     connector.Transaction?.UnbindIfNecessary();
                 }
 
-                if (Settings.Multiplexing)
+                if (_dataSource is ClusterAwareDataSource)
                 {
-                    // We've already closed ongoing operations rolled back any transaction and the connector is already in the pool,
-                    // so we must be unbound. Nothing to do.
-                    Debug.Assert(ConnectorBindingScope == ConnectorBindingScope.None,
-                        $"When closing a multiplexed connection, the connection was supposed to be unbound, but {nameof(ConnectorBindingScope)} was {ConnectorBindingScope}");
+                    _dataSource.Return(connector);
                 }
-                else
-                {
-                    connector.Connection = null;
-                    connector.Return();
-                }
+                connector.Connection = null;
+                connector.Return();
             }
 
             LogMessages.ClosedConnection(_connectionLogger, Settings.Host!, Settings.Port, Settings.Database!, _userFacingConnectionString, connector.Id);
             Connector = null;
-            ConnectorBindingScope = ConnectorBindingScope.None;
             FullState = ConnectionState.Closed;
         }
         finally
@@ -999,17 +921,50 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <summary>
     /// Returns whether SSL is being used for the connection.
     /// </summary>
-    internal bool IsSecure => CheckOpenAndRunInTemporaryScope(c => c.IsSecure);
+    internal bool IsSslEncrypted
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.IsSslEncrypted;
+        }
+    }
+
+    /// <summary>
+    /// Returns whether GSS encryption is being used for the connection.
+    /// </summary>
+    internal bool IsGssEncrypted
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.IsGssEncrypted;
+        }
+    }
 
     /// <summary>
     /// Returns whether SCRAM-SHA256 is being user for the connection
     /// </summary>
-    internal bool IsScram => CheckOpenAndRunInTemporaryScope(c => c.IsScram);
+    internal bool IsScram
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.IsScram;
+        }
+    }
 
     /// <summary>
     /// Returns whether SCRAM-SHA256-PLUS is being user for the connection
     /// </summary>
-    internal bool IsScramPlus => CheckOpenAndRunInTemporaryScope(c => c.IsScramPlus);
+    internal bool IsScramPlus
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.IsScramPlus;
+        }
+    }
 
     /// <summary>
     /// Selects the local Secure Sockets Layer (SSL) certificate used for authentication.
@@ -1041,7 +996,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// </summary>
     /// <remarks>
     /// <para>
-    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions?view=net-8.0"/>.
+    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions"/>.
     /// </para>
     /// </remarks>
     public Action<SslClientAuthenticationOptions>? SslClientAuthenticationOptionsCallback { get; set; }
@@ -1065,7 +1020,14 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// </remarks>
     /// </summary>
     [Browsable(false)]
-    public Version PostgreSqlVersion => CheckOpenAndRunInTemporaryScope(c => c.DatabaseInfo.Version);
+    public Version PostgreSqlVersion
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.DatabaseInfo.Version;
+        }
+    }
 
     /// <summary>
     /// The PostgreSQL server version as returned by the server_version option.
@@ -1073,8 +1035,14 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// This can only be called when the connection is open.
     /// </remarks>
     /// </summary>
-    public override string ServerVersion => CheckOpenAndRunInTemporaryScope(
-        c => c.DatabaseInfo.ServerVersion);
+    public override string ServerVersion
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.DatabaseInfo.ServerVersion;
+        }
+    }
 
     /// <summary>
     /// Process id of backend server.
@@ -1087,10 +1055,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         get
         {
             CheckOpen();
-
-            return TryGetBoundConnector(out var connector)
-                ? connector.BackendProcessId
-                : throw new InvalidOperationException("No bound physical connection (using multiplexing)");
+            return Connector!.BackendProcessId;
         }
     }
 
@@ -1100,13 +1065,27 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// Meant for use by type plugins (e.g. NodaTime)
     /// </summary>
     [Browsable(false)]
-    public bool HasIntegerDateTimes => CheckOpenAndRunInTemporaryScope(c => c.DatabaseInfo.HasIntegerDateTimes);
+    public bool HasIntegerDateTimes
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.DatabaseInfo.HasIntegerDateTimes;
+        }
+    }
 
     /// <summary>
     /// The connection's timezone as reported by PostgreSQL, in the IANA/Olson database format.
     /// </summary>
     [Browsable(false)]
-    public string Timezone => CheckOpenAndRunInTemporaryScope(c => c.Timezone);
+    public string Timezone
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.Timezone;
+        }
+    }
 
     /// <summary>
     /// Holds all PostgreSQL parameters received for this connection. Is updated if the values change
@@ -1114,7 +1093,13 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// </summary>
     [Browsable(false)]
     public IReadOnlyDictionary<string, string> PostgresParameters
-        => CheckOpenAndRunInTemporaryScope(c => c.PostgresParameters);
+    {
+        get
+        {
+            CheckOpen();
+            return Connector!.PostgresParameters;
+        }
+    }
 
     #endregion Backend version, capabilities, settings
 
@@ -1150,22 +1135,31 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             throw new ArgumentException("Must contain a COPY FROM STDIN command!", nameof(copyFromCommand));
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Copy);
+        var connector = Connector!;
 
         LogMessages.StartingBinaryImport(connector.LoggingConfiguration.CopyLogger, connector.Id);
         // no point in passing a cancellationToken here, as we register the cancellation in the Init method
         connector.StartUserAction(ConnectorState.Copy, attemptPgCancellation: false);
+        var importer = new NpgsqlBinaryImporter(connector);
         try
         {
-            var importer = new NpgsqlBinaryImporter(connector);
             await importer.Init(copyFromCommand, async, cancellationToken).ConfigureAwait(false);
             connector.CurrentCopyOperation = importer;
             return importer;
         }
         catch
         {
-            connector.EndUserAction();
-            EndBindingScope(ConnectorBindingScope.Copy);
+            try
+            {
+                if (async)
+                    await importer.DisposeAsync().ConfigureAwait(false);
+                else
+                    importer.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
             throw;
         }
     }
@@ -1200,22 +1194,31 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             throw new ArgumentException("Must contain a COPY TO STDOUT command!", nameof(copyToCommand));
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Copy);
+        var connector = Connector!;
 
         LogMessages.StartingBinaryExport(connector.LoggingConfiguration.CopyLogger, connector.Id);
         // no point in passing a cancellationToken here, as we register the cancellation in the Init method
         connector.StartUserAction(ConnectorState.Copy, attemptPgCancellation: false);
+        var exporter = new NpgsqlBinaryExporter(connector);
         try
         {
-            var exporter = new NpgsqlBinaryExporter(connector);
             await exporter.Init(copyToCommand, async, cancellationToken).ConfigureAwait(false);
             connector.CurrentCopyOperation = exporter;
             return exporter;
         }
         catch
         {
-            connector.EndUserAction();
-            EndBindingScope(ConnectorBindingScope.Copy);
+            try
+            {
+                if (async)
+                    await exporter.DisposeAsync().ConfigureAwait(false);
+                else
+                    exporter.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
             throw;
         }
     }
@@ -1231,7 +1234,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <remarks>
     /// See https://www.postgresql.org/docs/current/static/sql-copy.html.
     /// </remarks>
-    public TextWriter BeginTextImport(string copyFromCommand)
+    public NpgsqlCopyTextWriter BeginTextImport(string copyFromCommand)
         => BeginTextImport(async: false, copyFromCommand, CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>
@@ -1246,33 +1249,42 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <remarks>
     /// See https://www.postgresql.org/docs/current/static/sql-copy.html.
     /// </remarks>
-    public Task<TextWriter> BeginTextImportAsync(string copyFromCommand, CancellationToken cancellationToken = default)
+    public Task<NpgsqlCopyTextWriter> BeginTextImportAsync(string copyFromCommand, CancellationToken cancellationToken = default)
         => BeginTextImport(async: true, copyFromCommand, cancellationToken);
 
-    async Task<TextWriter> BeginTextImport(bool async, string copyFromCommand, CancellationToken cancellationToken = default)
+    async Task<NpgsqlCopyTextWriter> BeginTextImport(bool async, string copyFromCommand, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(copyFromCommand);
         if (!IsValidCopyCommand(copyFromCommand))
             throw new ArgumentException("Must contain a COPY FROM STDIN command!", nameof(copyFromCommand));
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Copy);
+        var connector = Connector!;
 
         LogMessages.StartingTextImport(connector.LoggingConfiguration.CopyLogger, connector.Id);
         // no point in passing a cancellationToken here, as we register the cancellation in the Init method
         connector.StartUserAction(ConnectorState.Copy, attemptPgCancellation: false);
+        var copyStream = new NpgsqlRawCopyStream(connector);
         try
         {
-            var copyStream = new NpgsqlRawCopyStream(connector);
-            await copyStream.Init(copyFromCommand, async, cancellationToken).ConfigureAwait(false);
+            await copyStream.Init(copyFromCommand, async, forExport: false, cancellationToken).ConfigureAwait(false);
             var writer = new NpgsqlCopyTextWriter(connector, copyStream);
             connector.CurrentCopyOperation = writer;
             return writer;
         }
         catch
         {
-            connector.EndUserAction();
-            EndBindingScope(ConnectorBindingScope.Copy);
+            try
+            {
+                if (async)
+                    await copyStream.DisposeAsync().ConfigureAwait(false);
+                else
+                    copyStream.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
             throw;
         }
     }
@@ -1288,7 +1300,7 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <remarks>
     /// See https://www.postgresql.org/docs/current/static/sql-copy.html.
     /// </remarks>
-    public TextReader BeginTextExport(string copyToCommand)
+    public NpgsqlCopyTextReader BeginTextExport(string copyToCommand)
         => BeginTextExport(async: false, copyToCommand, CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>
@@ -1303,33 +1315,42 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <remarks>
     /// See https://www.postgresql.org/docs/current/static/sql-copy.html.
     /// </remarks>
-    public Task<TextReader> BeginTextExportAsync(string copyToCommand, CancellationToken cancellationToken = default)
+    public Task<NpgsqlCopyTextReader> BeginTextExportAsync(string copyToCommand, CancellationToken cancellationToken = default)
         => BeginTextExport(async: true, copyToCommand, cancellationToken);
 
-    async Task<TextReader> BeginTextExport(bool async, string copyToCommand, CancellationToken cancellationToken = default)
+    async Task<NpgsqlCopyTextReader> BeginTextExport(bool async, string copyToCommand, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(copyToCommand);
         if (!IsValidCopyCommand(copyToCommand))
             throw new ArgumentException("Must contain a COPY TO STDOUT command!", nameof(copyToCommand));
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Copy);
+        var connector = Connector!;
 
         LogMessages.StartingTextExport(connector.LoggingConfiguration.CopyLogger, connector.Id);
         // no point in passing a cancellationToken here, as we register the cancellation in the Init method
         connector.StartUserAction(ConnectorState.Copy, attemptPgCancellation: false);
+        var copyStream = new NpgsqlRawCopyStream(connector);
         try
         {
-            var copyStream = new NpgsqlRawCopyStream(connector);
-            await copyStream.Init(copyToCommand, async, cancellationToken).ConfigureAwait(false);
+            await copyStream.Init(copyToCommand, async, forExport: true, cancellationToken).ConfigureAwait(false);
             var reader = new NpgsqlCopyTextReader(connector, copyStream);
             connector.CurrentCopyOperation = reader;
             return reader;
         }
         catch
         {
-            connector.EndUserAction();
-            EndBindingScope(ConnectorBindingScope.Copy);
+            try
+            {
+                if (async)
+                    await copyStream.DisposeAsync().ConfigureAwait(false);
+                else
+                    copyStream.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
             throw;
         }
     }
@@ -1370,15 +1391,15 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
             throw new ArgumentException("Must contain a COPY TO STDOUT OR COPY FROM STDIN command!", nameof(copyCommand));
 
         CheckReady();
-        var connector = StartBindingScope(ConnectorBindingScope.Copy);
+        var connector = Connector!;
 
         LogMessages.StartingRawCopy(connector.LoggingConfiguration.CopyLogger, connector.Id);
         // no point in passing a cancellationToken here, as we register the cancellation in the Init method
         connector.StartUserAction(ConnectorState.Copy, attemptPgCancellation: false);
+        var stream = new NpgsqlRawCopyStream(connector);
         try
         {
-            var stream = new NpgsqlRawCopyStream(connector);
-            await stream.Init(copyCommand, async, cancellationToken).ConfigureAwait(false);
+            await stream.Init(copyCommand, async, forExport: null, cancellationToken).ConfigureAwait(false);
             if (!stream.IsBinary)
             {
                 // TODO: Stop the COPY operation gracefully, no breaking
@@ -1390,8 +1411,17 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
         }
         catch
         {
-            connector.EndUserAction();
-            EndBindingScope(ConnectorBindingScope.Copy);
+            try
+            {
+                if (async)
+                    await stream.DisposeAsync().ConfigureAwait(false);
+                else
+                    stream.Dispose();
+            }
+            catch
+            {
+                // ignored
+            }
             throw;
         }
     }
@@ -1417,8 +1447,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     {
         if (timeout != -1 && timeout < 0)
             throw new ArgumentException("Argument must be -1, 0 or positive", nameof(timeout));
-        if (Settings.Multiplexing)
-            throw new NotSupportedException($"{nameof(Wait)} isn't supported in multiplexing mode");
 
         CheckReady();
 
@@ -1460,9 +1488,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// <returns>true if an asynchronous message was received, false if timed out.</returns>
     public Task<bool> WaitAsync(int timeout, CancellationToken cancellationToken = default)
     {
-        if (Settings.Multiplexing)
-            throw new NotSupportedException($"{nameof(Wait)} isn't supported in multiplexing mode");
-
         CheckReady();
 
         LogMessages.StartingWait(_connectionLogger, timeout, Connector!.Id);
@@ -1555,115 +1580,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     }
 
     #endregion State checks
-
-    #region Connector binding
-
-    /// <summary>
-    /// Checks whether the connection is currently bound to a connector, and if so, returns it via
-    /// <paramref name="connector"/>.
-    /// </summary>
-    internal bool TryGetBoundConnector([NotNullWhen(true)] out NpgsqlConnector? connector)
-    {
-        if (ConnectorBindingScope == ConnectorBindingScope.None)
-        {
-            Debug.Assert(Connector == null, $"Binding scope is None but {Connector} exists");
-            connector = null;
-            return false;
-        }
-        Debug.Assert(Connector != null, $"Binding scope is {ConnectorBindingScope} but {Connector} is null");
-        Debug.Assert(Connector.Connection == this, $"Bound connector {Connector} does not reference this connection");
-        connector = Connector;
-        return true;
-    }
-
-    /// <summary>
-    /// Binds this connection to a physical connector. This happens when opening a non-multiplexing connection,
-    /// or when starting a transaction on a multiplexed connection.
-    /// </summary>
-    internal ValueTask<NpgsqlConnector> StartBindingScope(
-        ConnectorBindingScope scope, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
-    {
-        // If the connection is around bound at a higher scope, we do nothing (e.g. copy operation started
-        // within a transaction on a multiplexing connection).
-        // Note that if we're in an ambient transaction, that means we're already bound and so we do nothing here.
-        if (ConnectorBindingScope != ConnectorBindingScope.None)
-        {
-            Debug.Assert(Connector != null, $"Connection bound with scope {ConnectorBindingScope} but has no connector");
-            Debug.Assert(scope != ConnectorBindingScope, $"Binding scopes aren't reentrant ({ConnectorBindingScope})");
-            return new ValueTask<NpgsqlConnector>(Connector);
-        }
-
-        return StartBindingScopeAsync();
-
-        async ValueTask<NpgsqlConnector> StartBindingScopeAsync()
-        {
-            try
-            {
-                Debug.Assert(Settings.Multiplexing);
-                Debug.Assert(_dataSource != null);
-
-                var connector = await _dataSource.Get(this, timeout, async, cancellationToken).ConfigureAwait(false);
-                Connector = connector;
-                connector.Connection = this;
-                ConnectorBindingScope = scope;
-                return connector;
-            }
-            catch
-            {
-                FullState = ConnectionState.Broken;
-                throw;
-            }
-        }
-    }
-
-    internal NpgsqlConnector StartBindingScope(ConnectorBindingScope scope)
-        => StartBindingScope(scope, NpgsqlTimeout.Infinite, async: false, CancellationToken.None)
-            .GetAwaiter().GetResult();
-
-    internal EndScopeDisposable StartTemporaryBindingScope(out NpgsqlConnector connector)
-    {
-        connector = StartBindingScope(ConnectorBindingScope.Temporary);
-        return new EndScopeDisposable(this);
-    }
-
-    internal T CheckOpenAndRunInTemporaryScope<T>(Func<NpgsqlConnector, T> func)
-    {
-        CheckOpen();
-
-        using var _ = StartTemporaryBindingScope(out var connector);
-        var result = func(connector);
-        return result;
-    }
-
-    /// <summary>
-    /// Ends binding scope to the physical connection and returns it to the pool. Only useful with multiplexing on.
-    /// </summary>
-    /// <remarks>
-    /// After this method is called, under no circumstances the physical connection (connector) should ever be used if multiplexing is on.
-    /// See #3249.
-    /// </remarks>
-    internal void EndBindingScope(ConnectorBindingScope scope)
-    {
-        Debug.Assert(ConnectorBindingScope != ConnectorBindingScope.None || FullState == ConnectionState.Broken,
-            $"Ending binding scope {scope} but connection's scope is null");
-
-        if (scope != ConnectorBindingScope)
-            return;
-
-        Debug.Assert(Connector != null, $"Ending binding scope {scope} but connector is null");
-        Debug.Assert(_dataSource != null, $"Ending binding scope {scope} but _pool is null");
-        Debug.Assert(Settings.Multiplexing, $"Ending binding scope {scope} but multiplexing is disabled");
-
-        // TODO: If enlisted transaction scope is still active, need to AddPendingEnlistedConnector, just like Close
-        var connector = Connector;
-        Connector = null;
-        connector.Connection = null;
-        connector.Transaction?.UnbindIfNecessary();
-        connector.Return();
-        ConnectorBindingScope = ConnectorBindingScope.None;
-    }
-
-    #endregion Connector binding
 
     #region Schema operations
 
@@ -1856,9 +1772,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// </summary>
     public void UnprepareAll()
     {
-        if (Settings.Multiplexing)
-            throw new NotSupportedException("Explicit preparation not supported with multiplexing");
-
         CheckReady();
 
         using (Connector!.StartUserAction())
@@ -1873,10 +1786,8 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     {
         CheckReady();
 
-        using var scope = StartTemporaryBindingScope(out var connector);
-
         _dataSource!.Bootstrap(
-            connector,
+            Connector!,
             NpgsqlTimeout.Infinite,
             forceReload: true,
             async: false,
@@ -1888,14 +1799,19 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     /// Flushes the type cache for this connection's connection string and reloads the types for this connection only.
     /// Type changes will appear for other connections only after they are re-opened from the pool.
     /// </summary>
-    public async Task ReloadTypesAsync(CancellationToken cancellationToken = default)
+    public Task ReloadTypesAsync()
+        => ReloadTypesAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Flushes the type cache for this connection's connection string and reloads the types for this connection only.
+    /// Type changes will appear for other connections only after they are re-opened from the pool.
+    /// </summary>
+    public async Task ReloadTypesAsync(CancellationToken cancellationToken)
     {
         CheckReady();
 
-        using var scope = StartTemporaryBindingScope(out var connector);
-
         await _dataSource!.Bootstrap(
-            connector,
+            Connector!,
             NpgsqlTimeout.Infinite,
             forceReload: true,
             async: true,
@@ -1919,46 +1835,6 @@ public sealed class NpgsqlConnection : DbConnection, ICloneable, IComponent
     }
 
     #endregion Misc
-}
-
-enum ConnectorBindingScope
-{
-    /// <summary>
-    /// The connection is currently not bound to a connector.
-    /// </summary>
-    None,
-
-    /// <summary>
-    /// The connection is bound to its connector for the scope of the entire connection
-    /// (i.e. non-multiplexed connection).
-    /// </summary>
-    Connection,
-
-    /// <summary>
-    /// The connection is bound to its connector for the scope of a transaction.
-    /// </summary>
-    Transaction,
-
-    /// <summary>
-    /// The connection is bound to its connector for the scope of a COPY operation.
-    /// </summary>
-    Copy,
-
-    /// <summary>
-    /// The connection is bound to its connector for the scope of a single reader.
-    /// </summary>
-    Reader,
-
-    /// <summary>
-    /// The connection is bound to its connector for an unspecified, temporary scope; the code that initiated
-    /// the binding is also responsible to unbind it.
-    /// </summary>
-    Temporary
-}
-
-readonly struct EndScopeDisposable(NpgsqlConnection connection) : IDisposable
-{
-    public void Dispose() => connection.EndBindingScope(ConnectorBindingScope.Temporary);
 }
 
 #region Delegates

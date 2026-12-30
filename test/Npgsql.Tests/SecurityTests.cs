@@ -1,39 +1,41 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Properties;
+using YBNpgsql.Properties;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class SecurityTests : TestBase
 {
     [Test, Description("Establishes an SSL connection, assuming a self-signed server certificate")]
-    public void Basic_ssl()
+    public async Task Basic_ssl()
     {
-        using var dataSource = CreateDataSource(csb =>
+        await using var dataSource = CreateDataSource(csb =>
         {
             csb.SslMode = SslMode.Require;
         });
-        using var conn = dataSource.OpenConnection();
-        Assert.That(conn.IsSecure, Is.True);
+        await using var conn = await dataSource.OpenConnectionAsync();
+        Assert.That(conn.IsSslEncrypted, Is.True);
     }
 
     [Test, Description("Default user must run with md5 password encryption")]
-    public void Default_user_uses_md5_password()
+    public async Task Default_user_uses_md5_password()
     {
         if (!IsOnBuildServer)
             Assert.Ignore("Only executed in CI");
 
-        using var dataSource = CreateDataSource(csb =>
+        await using var dataSource = CreateDataSource(csb =>
         {
             csb.SslMode = SslMode.Require;
         });
-        using var conn = dataSource.OpenConnection();
+        await using var conn = await dataSource.OpenConnectionAsync();
         Assert.That(conn.IsScram, Is.False);
         Assert.That(conn.IsScramPlus, Is.False);
     }
@@ -72,7 +74,7 @@ public class SecurityTests : TestBase
     {
         using var dataSource = CreateDataSource(csb => csb.SslMode = SslMode.Disable);
         using var conn = dataSource.OpenConnection();
-        Assert.That(conn.IsSecure, Is.False);
+        Assert.That(conn.IsSslEncrypted, Is.False);
     }
 
     [Test, Explicit("Needs to be set up (and run with with Kerberos credentials on Linux)")]
@@ -230,13 +232,8 @@ public class SecurityTests : TestBase
     }
 
     [Test]
-    public async Task Connect_with_only_ssl_allowed_user([Values] bool multiplexing, [Values] bool keepAlive)
+    public async Task Connect_with_only_ssl_allowed_user([Values] bool keepAlive)
     {
-        if (multiplexing && keepAlive)
-        {
-            Assert.Ignore("Multiplexing doesn't support keepalive");
-        }
-
         try
         {
             await using var dataSource = CreateDataSource(csb =>
@@ -244,11 +241,10 @@ public class SecurityTests : TestBase
                 csb.SslMode = SslMode.Allow;
                 csb.Username = "npgsql_tests_ssl";
                 csb.Password = "npgsql_tests_ssl";
-                csb.Multiplexing = multiplexing;
                 csb.KeepAlive = keepAlive ? 10 : 0;
             });
             await using var conn = await dataSource.OpenConnectionAsync();
-            Assert.IsTrue(conn.IsSecure);
+            Assert.That(conn.IsSslEncrypted);
         }
         catch (Exception e) when (!IsOnBuildServer)
         {
@@ -258,14 +254,9 @@ public class SecurityTests : TestBase
     }
 
     [Test]
-    [Platform(Exclude = "Win", Reason = "Postgresql doesn't close connection correctly on windows which might result in missing error message")]
-    public async Task Connect_with_only_non_ssl_allowed_user([Values] bool multiplexing, [Values] bool keepAlive)
+    [Platform(Exclude = PlatformNames.Win, Reason = "PostgreSQL doesn't close connection correctly on Windows which might result in missing error message")]
+    public async Task Connect_with_only_non_ssl_allowed_user([Values] bool keepAlive)
     {
-        if (multiplexing && keepAlive)
-        {
-            Assert.Ignore("Multiplexing doesn't support keepalive");
-        }
-
         try
         {
             await using var dataSource = CreateDataSource(csb =>
@@ -273,11 +264,10 @@ public class SecurityTests : TestBase
                 csb.SslMode = SslMode.Prefer;
                 csb.Username = "npgsql_tests_nossl";
                 csb.Password = "npgsql_tests_nossl";
-                csb.Multiplexing = multiplexing;
                 csb.KeepAlive = keepAlive ? 10 : 0;
             });
             await using var conn = await dataSource.OpenConnectionAsync();
-            Assert.IsFalse(conn.IsSecure);
+            Assert.That(conn.IsSslEncrypted, Is.False);
         }
         catch (NpgsqlException ex) when (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && ex.InnerException is IOException)
         {
@@ -312,14 +302,14 @@ public class SecurityTests : TestBase
         await using var connection = dataSource.CreateConnection();
 
         if (acceptCertificate)
-            Assert.DoesNotThrowAsync(async () => await connection.OpenAsync());
+            await Assert.DoesNotThrowAsync(async () => await connection.OpenAsync());
         else
         {
-            var ex = Assert.ThrowsAsync<NpgsqlException>(async () => await connection.OpenAsync())!;
+            var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await connection.OpenAsync()))!;
             Assert.That(ex.InnerException, Is.TypeOf<AuthenticationException>());
         }
 
-        Assert.IsTrue(callbackWasInvoked);
+        Assert.That(callbackWasInvoked);
     }
 
     [Test]
@@ -341,18 +331,18 @@ public class SecurityTests : TestBase
         };
 
         if (acceptCertificate)
-            Assert.DoesNotThrowAsync(async () => await connection.OpenAsync());
+            await Assert.DoesNotThrowAsync(async () => await connection.OpenAsync());
         else
         {
-            var ex = Assert.ThrowsAsync<NpgsqlException>(async () => await connection.OpenAsync())!;
+            var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await connection.OpenAsync()))!;
             Assert.That(ex.InnerException, Is.TypeOf<AuthenticationException>());
         }
 
-        Assert.IsTrue(callbackWasInvoked);
+        Assert.That(callbackWasInvoked);
     }
 
     [Test]
-    public void Connect_with_Verify_and_callback_throws([Values(SslMode.VerifyCA, SslMode.VerifyFull)] SslMode sslMode)
+    public async Task Connect_with_Verify_and_callback_throws([Values(SslMode.VerifyCA, SslMode.VerifyFull)] SslMode sslMode)
     {
         using var dataSource = CreateDataSource(csb => csb.SslMode = sslMode);
         using var connection = dataSource.CreateConnection();
@@ -361,12 +351,12 @@ public class SecurityTests : TestBase
             options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
         };
 
-        var ex = Assert.ThrowsAsync<ArgumentException>(async () => await connection.OpenAsync())!;
+        var ex = (await Assert.ThrowsAsync<ArgumentException>(async () => await connection.OpenAsync()))!;
         Assert.That(ex.Message, Is.EqualTo(string.Format(NpgsqlStrings.CannotUseSslVerifyWithCustomValidationCallback, sslMode)));
     }
 
     [Test]
-    public void Connect_with_RootCertificate_and_callback_throws()
+    public async Task Connect_with_RootCertificate_and_callback_throws()
     {
         using var dataSource = CreateDataSource(csb =>
         {
@@ -379,7 +369,7 @@ public class SecurityTests : TestBase
             options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
         };
 
-        var ex = Assert.ThrowsAsync<ArgumentException>(async () => await connection.OpenAsync())!;
+        var ex = (await Assert.ThrowsAsync<ArgumentException>(async () => await connection.OpenAsync()))!;
         Assert.That(ex.Message, Is.EqualTo(string.Format(NpgsqlStrings.CannotUseSslRootCertificateWithCustomValidationCallback)));
     }
 
@@ -400,7 +390,7 @@ public class SecurityTests : TestBase
         try
         {
             conn = await dataSource.OpenConnectionAsync();
-            Assert.IsTrue(conn.IsSecure);
+            Assert.That(conn.IsSslEncrypted);
         }
         catch (Exception e) when (!IsOnBuildServer)
         {
@@ -417,19 +407,19 @@ public class SecurityTests : TestBase
             cmd.CommandText = "select pg_sleep(30)";
             cmd.CommandTimeout = 3;
             var ex = async
-                ? Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteNonQueryAsync())!
+                ? (await Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteNonQueryAsync()))!
                 : Assert.Throws<NpgsqlException>(() => cmd.ExecuteNonQuery())!;
             Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
 
             await conn.CloseAsync();
             await conn.OpenAsync();
 
-            Assert.AreSame(originalConnector, conn.Connector);
+            Assert.That(conn.Connector, Is.SameAs(originalConnector));
         }
 
         cmd.CommandText = "SELECT 1";
         if (async)
-            Assert.DoesNotThrowAsync(async () => await cmd.ExecuteNonQueryAsync());
+            await Assert.DoesNotThrowAsync(async () => await cmd.ExecuteNonQueryAsync());
         else
             Assert.DoesNotThrow(() => cmd.ExecuteNonQuery());
     }
@@ -451,7 +441,7 @@ public class SecurityTests : TestBase
         try
         {
             conn = await dataSource.OpenConnectionAsync();
-            Assert.IsFalse(conn.IsSecure);
+            Assert.That(conn.IsSslEncrypted, Is.False);
         }
         catch (Exception e) when (!IsOnBuildServer)
         {
@@ -466,18 +456,18 @@ public class SecurityTests : TestBase
         cmd.CommandText = "select pg_sleep(30)";
         cmd.CommandTimeout = 3;
         var ex = async
-            ? Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteNonQueryAsync())!
+            ? (await Assert.ThrowsAsync<NpgsqlException>(() => cmd.ExecuteNonQueryAsync()))!
             : Assert.Throws<NpgsqlException>(() => cmd.ExecuteNonQuery())!;
         Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
 
         await conn.CloseAsync();
         await conn.OpenAsync();
 
-        Assert.AreSame(originalConnector, conn.Connector);
+        Assert.That(conn.Connector, Is.SameAs(originalConnector));
 
         cmd.CommandText = "SELECT 1";
         if (async)
-            Assert.DoesNotThrowAsync(async () => await cmd.ExecuteNonQueryAsync());
+            await Assert.DoesNotThrowAsync(async () => await cmd.ExecuteNonQueryAsync());
         else
             Assert.DoesNotThrow(() => cmd.ExecuteNonQuery());
     }
@@ -494,7 +484,7 @@ public class SecurityTests : TestBase
             csb.SslNegotiation = SslNegotiation.Direct;
         });
         await using var conn = await dataSource.OpenConnectionAsync();
-        Assert.IsTrue(conn.IsSecure);
+        Assert.That(conn.IsSslEncrypted);
     }
 
     [Test]
@@ -523,7 +513,7 @@ public class SecurityTests : TestBase
     }
 
     [Test]
-    [Platform(Exclude = "MacOsX", Reason = "Mac requires explicit opt-in to receive CA certificate in TLS handshake")]
+    [Platform(Exclude = PlatformNames.MacOSX, Reason = "Mac requires explicit opt-in to receive CA certificate in TLS handshake")]
     public async Task Connect_with_verify_and_ca_cert([Values(SslMode.VerifyCA, SslMode.VerifyFull)] SslMode sslMode)
     {
         if (!IsOnBuildServer)
@@ -539,7 +529,7 @@ public class SecurityTests : TestBase
     }
 
     [Test]
-    [Platform(Exclude = "MacOsX", Reason = "Mac requires explicit opt-in to receive CA certificate in TLS handshake")]
+    [Platform(Exclude = PlatformNames.MacOSX, Reason = "Mac requires explicit opt-in to receive CA certificate in TLS handshake")]
     public async Task Connect_with_verify_check_host([Values(SslMode.VerifyCA, SslMode.VerifyFull)] SslMode sslMode)
     {
         if (!IsOnBuildServer)
@@ -558,9 +548,44 @@ public class SecurityTests : TestBase
         }
         else
         {
-            var ex = Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync())!;
+            var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await dataSource.OpenConnectionAsync()))!;
             Assert.That(ex.InnerException, Is.TypeOf<AuthenticationException>());
         }
+    }
+
+    [Test]
+    [Platform(Exclude = PlatformNames.MacOSX, Reason = "Mac requires explicit opt-in to receive CA certificate in TLS handshake")]
+    public async Task Connect_with_verify_and_multiple_ca_cert([Values(SslMode.VerifyCA, SslMode.VerifyFull)] SslMode sslMode, [Values] bool realCaFirst)
+    {
+        if (!IsOnBuildServer)
+            Assert.Ignore("Only executed in CI");
+
+        var certificates = new X509Certificate2Collection();
+
+        using var realCaCert = X509CertificateLoader.LoadCertificateFromFile("ca.crt");
+
+        using var ecdsa = ECDsa.Create();
+        var req = new CertificateRequest("cn=localhost", ecdsa, HashAlgorithmName.SHA256);
+        using var unrelatedCaCert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        if (realCaFirst)
+        {
+            certificates.Add(realCaCert);
+            certificates.Add(unrelatedCaCert);
+        }
+        else
+        {
+            certificates.Add(unrelatedCaCert);
+            certificates.Add(realCaCert);
+        }
+
+        var dataSourceBuilder = CreateDataSourceBuilder();
+        dataSourceBuilder.ConnectionStringBuilder.SslMode = sslMode;
+        dataSourceBuilder.UseRootCertificates(certificates);
+
+        await using var dataSource = dataSourceBuilder.Build();
+
+        await using var _ = await dataSource.OpenConnectionAsync();
     }
 
     [Test]
@@ -580,7 +605,7 @@ public class SecurityTests : TestBase
             });
             if (sslMode is SslMode.Disable or SslMode.Allow or SslMode.Prefer)
             {
-                var ex = Assert.ThrowsAsync<ArgumentException>(async () => await dataSource.OpenConnectionAsync())!;
+                var ex = (await Assert.ThrowsAsync<ArgumentException>(async () => await dataSource.OpenConnectionAsync()))!;
                 Assert.That(ex.Message, Is.EqualTo("SSL Mode has to be Require or higher to be used with direct SSL Negotiation"));
             }
             else

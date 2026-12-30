@@ -2,19 +2,19 @@ using System;
 using System.Data;
 using System.Threading.Tasks;
 using NodaTime;
-using Npgsql.Tests;
-using Npgsql.Util;
-using NpgsqlTypes;
+using YBNpgsql.Util;
+using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 
-namespace Npgsql.PluginTests;
+namespace YBNpgsql.PluginTests;
 
 [TestFixture(false)]
 #if DEBUG
 [TestFixture(true)]
 [NonParallelizable] // Since this test suite manipulates an AppContext switch
 #endif
-public class NodaTimeInfinityTests : TestBase, IDisposable
+public class NodaTimeInfinityTests : TestBase
 {
     [Test] // #4715
     public async Task DateRange_with_upper_bound_infinity()
@@ -26,15 +26,12 @@ public class NodaTimeInfinityTests : TestBase, IDisposable
             new DateInterval(LocalDate.MinIsoValue, LocalDate.MaxIsoValue),
             "[-infinity,infinity]",
             "daterange",
-            NpgsqlDbType.DateRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
         await AssertType(
             new [] {new DateInterval(LocalDate.MinIsoValue, LocalDate.MaxIsoValue)},
             """{"[-infinity,infinity]"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefault: false, skipArrayCheck: true);
+            "daterange[]", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
         await using var conn = await OpenConnectionAsync();
         if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -43,8 +40,33 @@ public class NodaTimeInfinityTests : TestBase, IDisposable
         await AssertType(
             new [] {new DateInterval(LocalDate.MinIsoValue, LocalDate.MaxIsoValue)},
             """{[-infinity,infinity]}""",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange, isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            "datemultirange", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6688")]
+    public async Task DateRange_with_infinite_bounds()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT '(-infinity,2002-03-04)'::daterange, '(,2002-03-04)'::daterange, '(2002-03-04,infinity)'::daterange, '(2002-03-04,)'::daterange";
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+
+        if (Statics.DisableDateTimeInfinityConversions)
+        {
+            Assert.That(() => reader[0], Throws.Exception.TypeOf<InvalidCastException>());
+            Assert.That(() => reader[1], Throws.Exception.TypeOf<InvalidCastException>());
+            Assert.That(() => reader[2], Throws.Exception.TypeOf<InvalidCastException>());
+            Assert.That(() => reader[3], Throws.Exception.TypeOf<InvalidCastException>());
+        }
+        else
+        {
+            Assert.That(reader.GetFieldValue<DateInterval>(0), Is.EqualTo(new DateInterval(LocalDate.MinIsoValue, new LocalDate(2002, 3, 3))));
+            Assert.That(reader.GetFieldValue<DateInterval>(1), Is.EqualTo(new DateInterval(LocalDate.MinIsoValue, new LocalDate(2002, 3, 3))));
+            Assert.That(reader.GetFieldValue<DateInterval>(2), Is.EqualTo(new DateInterval(new LocalDate(2002, 3, 5), LocalDate.MaxIsoValue)));
+            Assert.That(reader.GetFieldValue<DateInterval>(3), Is.EqualTo(new DateInterval(new LocalDate(2002, 3, 5), LocalDate.MaxIsoValue)));
+        }
     }
 
     [Test]
@@ -361,14 +383,40 @@ public class NodaTimeInfinityTests : TestBase, IDisposable
         }
     }
 
-    protected override NpgsqlDataSource DataSource { get; }
+    [Test]
+    public async Task Inclusive_End_Range_Infinity_read()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand(
+            "SELECT tstzrange('-infinity', 'infinity','[]') as val", conn);
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+
+        if (Statics.DisableDateTimeInfinityConversions)
+        {
+            Assert.That(() => reader[0], Throws.Exception.TypeOf<InvalidCastException>());
+        }
+        else
+        {
+            Assert.That(reader[0], Is.EqualTo(new Interval(Instant.MinValue, null)));
+        }
+    }
+
+    readonly bool _disableDateTimeInfinityConversions;
+    NpgsqlDataSource _dataSource = null!;
+    protected override NpgsqlDataSource DataSource => _dataSource;
 
     public NodaTimeInfinityTests(bool disableDateTimeInfinityConversions)
+        => _disableDateTimeInfinityConversions = disableDateTimeInfinityConversions;
+
+    [OneTimeSetUp]
+    public void Setup()
     {
 #if DEBUG
-        Statics.DisableDateTimeInfinityConversions = disableDateTimeInfinityConversions;
+        Statics.DisableDateTimeInfinityConversions = _disableDateTimeInfinityConversions;
 #else
-        if (disableDateTimeInfinityConversions)
+        if (_disableDateTimeInfinityConversions)
         {
             Assert.Ignore(
                 "NodaTimeInfinityTests rely on the Npgsql.DisableDateTimeInfinityConversions AppContext switch and can only be run in DEBUG builds");
@@ -378,15 +426,16 @@ public class NodaTimeInfinityTests : TestBase, IDisposable
         var builder = CreateDataSourceBuilder();
         builder.UseNodaTime();
         builder.ConnectionStringBuilder.Options = "-c TimeZone=Europe/Berlin";
-        DataSource = builder.Build();
+        _dataSource = builder.Build();
     }
 
-    public void Dispose()
+    [OneTimeTearDown]
+    public void Teardown()
     {
 #if DEBUG
         Statics.DisableDateTimeInfinityConversions = false;
 #endif
 
-        DataSource.Dispose();
+        _dataSource.Dispose();
     }
 }

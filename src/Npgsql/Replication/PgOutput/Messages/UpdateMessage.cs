@@ -1,20 +1,20 @@
-﻿using NpgsqlTypes;
+using YBNpgsqlTypes;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal;
+using YBNpgsql.Internal;
 
-namespace Npgsql.Replication.PgOutput.Messages;
+namespace YBNpgsql.Replication.PgOutput.Messages;
 
 /// <summary>
-/// Abstract base class for Logical Replication Protocol delete message types.
+/// Abstract base class for Logical Replication Protocol update message types.
 /// </summary>
 public abstract class UpdateMessage : TransactionalMessage
 {
     /// <summary>
-    /// The relation for this <see cref="InsertMessage" />.
+    /// The relation for this <see cref="UpdateMessage" />.
     /// </summary>
     public RelationMessage Relation { get; private set; } = null!;
 

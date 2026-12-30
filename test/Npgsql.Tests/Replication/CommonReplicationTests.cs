@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -6,15 +6,14 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using Npgsql.Replication;
-using Npgsql.Replication.TestDecoding;
-using NpgsqlTypes;
+using YBNpgsql.Replication;
+using YBNpgsql.Replication.TestDecoding;
+using YBNpgsqlTypes;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 [TestFixture(typeof(LogicalReplicationConnection))]
 [TestFixture(typeof(PhysicalReplicationConnection))]
-[Platform(Exclude = "MacOsX", Reason = "Replication tests are flaky in CI on Mac")]
 [NonParallelizable]
 public class CommonReplicationTests<TConnection> : SafeReplicationTestBase<TConnection>
     where TConnection : ReplicationConnection, new()
@@ -432,7 +431,7 @@ public class CommonReplicationTests<TConnection> : SafeReplicationTestBase<TConn
                     // NpgsqlLogicalReplicationConnection
                     // Begin Transaction, Insert, Commit Transaction
                     for (var i = 0; i < 3; i++)
-                        Assert.True(await messages.MoveNextAsync());
+                        Assert.That(await messages.MoveNextAsync());
                     return messages.Current.Lsn;
 
                 }
@@ -478,6 +477,61 @@ public class CommonReplicationTests<TConnection> : SafeReplicationTestBase<TConn
                     }, Throws.Exception.AssignableTo<OperationCanceledException>());
                     Assert.That(streamingCts.IsCancellationRequested);
                 });
+            });
+
+    [Test]
+    [NonParallelizable]
+    public Task SendStatusUpdate_racing_replication_teardown_throws_InvalidOperationException()
+        => SafeReplicationTest(
+            async (slotName, _) =>
+            {
+                await using var rc = await OpenReplicationConnectionAsync();
+                var info = await rc.IdentifySystem();
+                await CreateReplicationSlot(slotName);
+
+                for (var round = 0; round < 10; round++)
+                {
+                    using var streamingCts = new CancellationTokenSource();
+                    await using var enumerator = StartReplication(rc, slotName, info.XLogPos, streamingCts.Token).GetAsyncEnumerator();
+                    var pendingRead = enumerator.MoveNextAsync();
+
+                    var statusUpdates = Task.Run(async () =>
+                    {
+                        // Replication starts lazily on the first MoveNextAsync; retry until the stream is up.
+                        while (true)
+                        {
+                            try
+                            {
+                                await rc.SendStatusUpdate(CancellationToken.None);
+                                break;
+                            }
+                            catch (InvalidOperationException) when (!streamingCts.IsCancellationRequested)
+                            {
+                            }
+                        }
+
+                        while (true)
+                            await rc.SendStatusUpdate(CancellationToken.None);
+                    });
+
+                    // Give the status update loop a moment to get going before tearing down the stream.
+                    await Task.Delay(50);
+                    streamingCts.Cancel();
+
+                    try
+                    {
+                        while (await pendingRead)
+                            pendingRead = enumerator.MoveNextAsync();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+
+                    // Once replication has terminated, the loop must end with the documented
+                    // InvalidOperationException ("can only be sent during replication"); anything else
+                    // (in particular NullReferenceException from the feedback timer race) is a bug.
+                    Assert.That(async () => await statusUpdates, Throws.InvalidOperationException);
+                }
             });
 
     #endregion

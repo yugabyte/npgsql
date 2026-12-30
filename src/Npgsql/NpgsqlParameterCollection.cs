@@ -5,10 +5,9 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using Npgsql.Internal;
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Represents a collection of parameters relevant to a <see cref="NpgsqlCommand"/> as well as their respective mappings to columns in
@@ -143,7 +142,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         var oldTrimmedName = parameter.TrimmedName;
         parameter.ChangeParameterName(value);
 
-        if (_caseInsensitiveLookup is null || _caseInsensitiveLookup.Count == 0)
+        if (_caseInsensitiveLookup is null)
             return;
 
         var index = IndexOf(parameter);
@@ -430,12 +429,20 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         Remove(InternalList[index]);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Inserts a parameter into the <see cref="NpgsqlParameterCollection"/> at the specified index.
+    /// </summary>
+    /// <param name="index">The zero-based index at which to insert the parameter.</param>
+    /// <param name="value">The parameter to insert.</param>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override void Insert(int index, object value)
         => Insert(index, Cast(value));
 
     /// <summary>
-    /// Removes the specified <see cref="NpgsqlParameter"/> from the collection.
+    /// Removes the <see cref="NpgsqlParameter"/> with the specified name from the collection.
     /// </summary>
     /// <param name="parameterName">The name of the <see cref="NpgsqlParameter"/> to remove from the collection.</param>
     public void Remove(string parameterName)
@@ -453,6 +460,10 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
     /// Removes the specified <see cref="NpgsqlParameter"/> from the collection.
     /// </summary>
     /// <param name="value">The <see cref="NpgsqlParameter"/> to remove from the collection.</param>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override void Remove(object value)
         => Remove(Cast(value));
 
@@ -501,11 +512,29 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         LookupClear();
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Returns the index of the specified parameter in the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="value">The parameter to find.</param>
+    /// <returns>The index of the parameter if found; otherwise, -1.</returns>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </remarks>
     public override int IndexOf(object value)
         => IndexOf(Cast(value));
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds a parameter to the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="value">The parameter to add.</param>
+    /// <returns>The zero-based index at which the parameter was added.</returns>
+    /// <remarks>
+    /// Although this method accepts <see cref="object"/>, only instances of <see cref="NpgsqlParameter"/> are supported.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// To add a parameter by value, use <see cref="AddWithValue(object)"/>, <see cref="AddWithValue(string, object)"/>,
+    /// or one of the typed <see cref="Add(string, NpgsqlDbType)"/> overloads.
+    /// </remarks>
     public override int Add(object value)
     {
         Add(Cast(value));
@@ -550,10 +579,17 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
 
     #endregion
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds the elements of the specified array to the end of the <see cref="NpgsqlParameterCollection"/>.
+    /// </summary>
+    /// <param name="values">
+    /// An array of <see cref="object"/>s to add. Each item must be an instance of <see cref="NpgsqlParameter"/>.
+    /// Passing any other type will result in an <see cref="InvalidCastException"/>.
+    /// </param>
     public override void AddRange(Array values)
     {
         ArgumentNullException.ThrowIfNull(values);
+        InternalList.EnsureCapacity(InternalList.Count + values.Length);
 
         foreach (var parameter in values)
             Add(Cast(parameter));
@@ -653,7 +689,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         foreach (var param in InternalList)
         {
             var newParam = param.Clone();
-            newParam.Collection = this;
+            newParam.Collection = other;
             other.InternalList.Add(newParam);
         }
 
@@ -668,7 +704,7 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
         }
     }
 
-    internal void ProcessParameters(PgSerializerOptions options, bool validateValues, CommandType commandType)
+    internal void ProcessParameters(NpgsqlDataSource.ReloadableState reloadableState, bool validateValues, CommandType commandType)
     {
         HasOutputParameters = false;
         PlaceholderType = PlaceholderType.NoParameters;
@@ -725,12 +761,9 @@ public sealed class NpgsqlParameterCollection : DbParameterCollection, IList<Npg
                 break;
             }
 
-            p.ResolveTypeInfo(options);
-
+            p.ResolveTypeInfo(reloadableState.SerializerOptions, reloadableState.DbTypeResolver, willBind: validateValues);
             if (validateValues)
-            {
                 p.Bind(out _, out _);
-            }
         }
     }
 

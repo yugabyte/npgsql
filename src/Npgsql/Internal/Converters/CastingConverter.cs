@@ -1,79 +1,116 @@
 using System;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.Util;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
-/// A converter to map strongly typed apis onto boxed converter results to produce a strongly typed converter over T.
-sealed class CastingConverter<T>(PgConverter effectiveConverter)
-    : PgConverter<T>(effectiveConverter.DbNullPredicateKind is DbNullPredicate.Custom)
+/// A converter that adapts a boxed converter's results to an exact-type converter over T, wrapping the read/write
+/// paths through object to present a typed surface for a converter whose TypeToConvert is in a subtype relationship
+/// with T — a base, a subtype, or a boxing target (e.g. an int? converter backing a CastingConverter for object).
+[Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
+public sealed class CastingConverter<T> : PgConverter<T>
 {
-    protected override bool IsDbNullValue(T? value, ref object? writeState) => effectiveConverter.IsDbNullAsObject(value, ref writeState);
+    readonly PgConverter _effectiveConverter;
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-        => effectiveConverter.CanConvert(format, out bufferRequirements);
+    public CastingConverter(PgConverter effectiveConverter)
+        : base(effectiveType: effectiveConverter.TypeToConvert)
+    {
+        if (!typeof(T).IsInSubtypeRelationshipWith(effectiveConverter.TypeToConvert))
+            throw new ArgumentException(
+                $"Values for the effective converter's type {effectiveConverter.TypeToConvert} cannot be cast to the type {typeof(T)} for this converter.",
+                nameof(effectiveConverter));
 
-    public override T Read(PgReader reader) => (T)effectiveConverter.ReadAsObject(reader);
+        _effectiveConverter = effectiveConverter;
+        HandleDbNull = effectiveConverter.HandleDbNull;
+    }
+
+    protected override bool IsDbNullValue(T? value, object? writeState) => _effectiveConverter.IsDbNullAsObject(value, writeState);
+
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => _effectiveConverter.GetDescriptor(context);
+
+    public override T Read(PgReader reader) => (T)_effectiveConverter.ReadAsObject(reader)!;
 
     public override ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
-        => this.ReadAsObjectAsyncAsT(effectiveConverter, reader, cancellationToken);
+        => this.ReadAsObjectAsyncAsT(_effectiveConverter, reader, cancellationToken);
 
-    public override Size GetSize(SizeContext context, T value, ref object? writeState)
-        => effectiveConverter.GetSizeAsObject(context, value!, ref writeState);
+    protected override Size BindValue(in BindContext context, T value, ref object? writeState)
+        => _effectiveConverter.BindAsObject(context, value, ref writeState);
 
     public override void Write(PgWriter writer, T value)
-        => effectiveConverter.WriteAsObject(writer, value!);
+        => _effectiveConverter.WriteAsObject(writer, value);
 
     public override ValueTask WriteAsync(PgWriter writer, T value, CancellationToken cancellationToken = default)
-        => effectiveConverter.WriteAsObjectAsync(writer, value!, cancellationToken);
+        => _effectiveConverter.WriteAsObjectAsync(writer, value, cancellationToken);
 
-    internal override ValueTask<object> ReadAsObject(bool async, PgReader reader, CancellationToken cancellationToken)
+    internal override ValueTask<object?> ReadAsObject(bool async, PgReader reader, CancellationToken cancellationToken)
         => async
-            ? effectiveConverter.ReadAsObjectAsync(reader, cancellationToken)
-            : new(effectiveConverter.ReadAsObject(reader));
+            ? _effectiveConverter.ReadAsObjectAsync(reader, cancellationToken)
+            : new(_effectiveConverter.ReadAsObject(reader));
 
-    internal override ValueTask WriteAsObject(bool async, PgWriter writer, object value, CancellationToken cancellationToken)
+    internal override ValueTask WriteAsObject(bool async, PgWriter writer, object? value, CancellationToken cancellationToken)
     {
+        // Cast here to keep our T contract, and otherwise return more accurate invalid cast exceptions (as the effective converter will cast as well).
         if (async)
-            return effectiveConverter.WriteAsObjectAsync(writer, value, cancellationToken);
+            return _effectiveConverter.WriteAsObjectAsync(writer, (T)value!, cancellationToken);
 
-        effectiveConverter.WriteAsObject(writer, value);
+        _effectiveConverter.WriteAsObject(writer, (T)value!);
         return new();
     }
 }
 
-// Given there aren't many instantiations of converter resolvers (and it's fairly involved to write a fast one) we use the composing base class.
-sealed class CastingConverterResolver<T>(PgResolverTypeInfo effectiveResolverTypeInfo)
-    : PgComposingConverterResolver<T>(effectiveResolverTypeInfo.PgTypeId, effectiveResolverTypeInfo)
+// Given there aren't many instantiations of providers (and it's fairly involved to write a fast one) we use the composing base class.
+sealed class CastingTypeInfoProvider<T> : PgComposingTypeInfoProvider<T>
 {
-    protected override PgTypeId GetEffectivePgTypeId(PgTypeId pgTypeId) => pgTypeId;
-    protected override PgTypeId GetPgTypeId(PgTypeId effectivePgTypeId) => effectivePgTypeId;
+    public CastingTypeInfoProvider(PgProviderTypeInfo innerProviderTypeInfo)
+        : base(innerProviderTypeInfo.PgTypeId, innerProviderTypeInfo)
+    {
+        Debug.Assert(!innerProviderTypeInfo.HasExactType, "CastingTypeInfoProvider is for wrapping non-exact providers; an exact provider doesn't need the cast.");
+    }
 
-    protected override PgConverter<T> CreateConverter(PgConverterResolution effectiveResolution)
-        => new CastingConverter<T>(effectiveResolution.Converter);
+    // Wraps a dynamically-obtained inner — not a same-authoring-unit composition. The inner's contract must still be
+    // verified per dispatch.
+    protected override bool IsCompositionalUnit => false;
 
-    protected override PgConverterResolution? GetEffectiveResolution(T? value, PgTypeId? expectedEffectiveTypeId)
-        => EffectiveTypeInfo.GetResolutionAsObject(value, expectedEffectiveTypeId);
+    protected override PgTypeId GetInnerPgTypeId(PgTypeId pgTypeId) => pgTypeId;
+    protected override PgTypeId GetPgTypeId(PgTypeId innerPgTypeId) => innerPgTypeId;
+
+    protected override void CreateConverter(PgConcreteTypeInfo innerConcreteTypeInfo,
+        out PgConverter<T>? binary, out PgConverter<T>? text, out Type? requestedType)
+    {
+        requestedType = null;
+        binary = innerConcreteTypeInfo.TryGetConverter(DataFormat.Binary, out var innerBinary)
+            ? new CastingConverter<T>(innerBinary)
+            : null;
+        text = innerConcreteTypeInfo.TryGetConverter(DataFormat.Text, out var innerText)
+            ? new CastingConverter<T>(innerText)
+            : null;
+    }
+
+    protected override PgConcreteTypeInfo? GetInnerTypeInfo(in ProviderValueContext innerContext, T? value, ref object? writeState)
+        => GetInnerForValueAsObject(innerContext, value, out writeState);
 }
 
 static class CastingTypeInfoExtensions
 {
-    [RequiresDynamicCode("Changing boxing converters to their non-boxing counterpart can require creating new generic types or methods, which requires creating code at runtime. This may not be AOT  when AOT compiling")]
-    internal static PgTypeInfo ToNonBoxing(this PgTypeInfo typeInfo)
+    [RequiresDynamicCode("Producing an exact-type info from one without an exact type can require creating new generic types or methods at runtime, which may not work when AOT compiling.")]
+    internal static PgTypeInfo ToExactTypeInfo(this PgTypeInfo typeInfo)
     {
-        if (!typeInfo.IsBoxing)
+        if (typeInfo.HasExactType)
             return typeInfo;
 
         var type = typeInfo.Type;
-        if (typeInfo is PgResolverTypeInfo resolverTypeInfo)
-            return new PgResolverTypeInfo(typeInfo.Options,
-                (PgConverterResolver)Activator.CreateInstance(typeof(CastingConverterResolver<>).MakeGenericType(type),
-                    resolverTypeInfo)!, typeInfo.PgTypeId);
+        if (typeInfo is PgProviderTypeInfo providerTypeInfo)
+            return PgProviderTypeInfo.Create(typeInfo.Options,
+                (PgConcreteTypeInfoProvider)Activator.CreateInstance(typeof(CastingTypeInfoProvider<>).MakeGenericType(type),
+                    providerTypeInfo)!, typeInfo.PgTypeId);
 
-        var resolution = typeInfo.GetResolution();
-        return new PgTypeInfo(typeInfo.Options,
-            (PgConverter)Activator.CreateInstance(typeof(CastingConverter<>).MakeGenericType(type), resolution.Converter)!, resolution.PgTypeId);
+        var concreteTypeInfo = (PgConcreteTypeInfo)typeInfo;
+        return PgConcreteTypeInfo.Create(typeInfo.Options,
+            (PgConverter)Activator.CreateInstance(typeof(CastingConverter<>).MakeGenericType(type), concreteTypeInfo.GetConverter(DataFormat.Binary))!, concreteTypeInfo.PgTypeId);
     }
 }

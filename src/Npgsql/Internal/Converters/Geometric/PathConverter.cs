@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class PathConverter : PgStreamingConverter<NpgsqlPath>
 {
@@ -40,7 +40,7 @@ sealed class PathConverter : PgStreamingConverter<NpgsqlPath>
         return result;
     }
 
-    public override Size GetSize(SizeContext context, NpgsqlPath value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, NpgsqlPath value, ref object? writeState)
         => 5 + value.Count * sizeof(double) * 2;
 
     public override void Write(PgWriter writer, NpgsqlPath value)

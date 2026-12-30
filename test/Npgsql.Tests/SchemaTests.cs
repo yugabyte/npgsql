@@ -1,4 +1,4 @@
-﻿using NpgsqlTypes;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 using System;
 using System.Data;
@@ -6,9 +6,9 @@ using System.Data.Common;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class SchemaTests(SyncOrAsync syncOrAsync) : SyncOrAsyncTestBase(syncOrAsync)
 {
@@ -186,16 +186,16 @@ CREATE DOMAIN {domainType} AS TEXT");
         Assert.That(numericArrayRow["CreateParameters"], Is.EqualTo("precision, scale"));
 
         var intRangeRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("int4range"));
-        Assert.That(intRangeRow["DataType"], Does.StartWith("NpgsqlTypes.NpgsqlRange`1[[System.Int32"));
+        Assert.That(intRangeRow["DataType"], Does.StartWith(typeof(NpgsqlRange<>).FullName + "[[System.Int32"));
         Assert.That(intRangeRow["ProviderDbType"], Is.EqualTo((int)(NpgsqlDbType.Integer | NpgsqlDbType.Range)));
         Assert.That(intRangeRow["OID"], Is.EqualTo(3904));
 
         var enumRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + enumType));
-        Assert.That(enumRow["DataType"], Is.EqualTo("Npgsql.Tests.SchemaTests+TestEnum"));
+        Assert.That(enumRow["DataType"], Is.EqualTo(typeof(TestEnum).FullName));
         Assert.That(enumRow["ProviderDbType"], Is.SameAs(DBNull.Value));
 
         var compositeRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + compositeType));
-        Assert.That(compositeRow["DataType"], Is.EqualTo("Npgsql.Tests.SchemaTests+TestComposite"));
+        Assert.That(compositeRow["DataType"], Is.EqualTo(typeof(TestComposite).FullName));
         Assert.That(compositeRow["ProviderDbType"], Is.SameAs(DBNull.Value));
 
         var domainRow = dataTypes.Rows.Cast<DataRow>().Single(r => ((string)r["TypeName"]).EndsWith("." + domainType));
@@ -257,7 +257,7 @@ CREATE DOMAIN {domainType} AS TEXT");
     {
         await using var conn = await OpenConnectionAsync();
         var dt = await GetSchema(conn, "ForeignKeys");
-        Assert.IsNotNull(dt);
+        Assert.That(dt, Is.Not.Null);
     }
 
     [Test]
@@ -276,7 +276,7 @@ CREATE DOMAIN {domainType} AS TEXT");
         command.CommandText = $"SELECT * FROM {table} WHERE int=" + string.Format(parameterMarkerFormat, parameterName);
         command.Parameters.Add(new NpgsqlParameter(parameterName, 4));
         await using var reader = await command.ExecuteReaderAsync();
-        Assert.IsTrue(reader.Read());
+        Assert.That(reader.Read());
     }
 
     [Test]
@@ -425,11 +425,11 @@ CREATE DOMAIN {domainType} AS TEXT");
 
         // Columns are not necessarily in the correct order
         var firstColumn = columns.FirstOrDefault(x => (string)x["column_name"] == "f1")!;
-        Assert.NotNull(firstColumn);
+        Assert.That(firstColumn, Is.Not.Null);
         Assert.That(firstColumn["ordinal_number"], Is.EqualTo(1));
 
         var secondColumn = columns.FirstOrDefault(x => (string)x["column_name"] == "f2")!;
-        Assert.NotNull(secondColumn);
+        Assert.That(secondColumn, Is.Not.Null);
         Assert.That(secondColumn["ordinal_number"], Is.EqualTo(2));
     }
 

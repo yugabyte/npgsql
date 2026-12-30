@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using BenchmarkDotNet.Attributes;
@@ -7,7 +7,7 @@ using BenchmarkDotNet.Attributes;
 // ReSharper disable MemberCanBePrivate.Global
 // ReSharper disable AssignNullToNotNullAttribute.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 public class Prepare
 {

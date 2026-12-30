@@ -6,10 +6,10 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
-using static Npgsql.Internal.Converters.BitStringHelpers;
+using YBNpgsql.Internal.Postgres;
+using static YBNpgsql.Internal.Converters.BitStringHelpers;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 file static class BitStringHelpers
 {
@@ -60,7 +60,7 @@ sealed class BitArrayBitStringConverter : PgStreamingConverter<BitArray>
         static byte ReverseBits(byte b) => (byte)(((b * 0x80200802UL) & 0x0884422110UL) * 0x0101010101UL >> 32);
     }
 
-    public override Size GetSize(SizeContext context, BitArray value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, BitArray value, ref object? writeState)
         => sizeof(int) + GetByteCountFromBitCount(value.Length);
 
     public override void Write(PgWriter writer, BitArray value)
@@ -97,13 +97,12 @@ sealed class BitArrayBitStringConverter : PgStreamingConverter<BitArray>
 
 sealed class BitVector32BitStringConverter : PgBufferedConverter<BitVector32>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(int) + sizeof(int));
-        return format is DataFormat.Binary;
-    }
+    static int MaxSize => sizeof(int) + sizeof(int);
 
-    protected override BitVector32 ReadCore(PgReader reader)
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Create(read: Size.CreateUpperBound(MaxSize), write: MaxSize) };
+
+    public override BitVector32 Read(PgReader reader)
     {
         if (reader.CurrentRemaining > sizeof(int) + sizeof(int))
             throw new InvalidCastException("Can't read a BIT(N) with more than 32 bits to BitVector32, only up to BIT(32).");
@@ -119,7 +118,7 @@ sealed class BitVector32BitStringConverter : PgBufferedConverter<BitVector32>
         };
     }
 
-    protected override void WriteCore(PgWriter writer, BitVector32 value)
+    public override void Write(PgWriter writer, BitVector32 value)
     {
         writer.WriteInt32(32);
         writer.WriteInt32(value.Data);
@@ -130,13 +129,10 @@ sealed class BoolBitStringConverter : PgBufferedConverter<bool>
 {
     static int MaxSize => sizeof(int) + sizeof(byte);
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.Create(read: Size.CreateUpperBound(MaxSize), write: MaxSize);
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Create(read: Size.CreateUpperBound(MaxSize), write: MaxSize) };
 
-    protected override bool ReadCore(PgReader reader)
+    public override bool Read(PgReader reader)
     {
         var bits = reader.ReadInt32();
         return bits switch
@@ -148,8 +144,8 @@ sealed class BoolBitStringConverter : PgBufferedConverter<bool>
         };
     }
 
-    public override Size GetSize(SizeContext context, bool value, ref object? writeState) => MaxSize;
-    protected override void WriteCore(PgWriter writer, bool value)
+    protected override Size BindValue(in BindContext context, bool value, ref object? writeState) => MaxSize;
+    public override void Write(PgWriter writer, bool value)
     {
         writer.WriteInt32(1);
         writer.WriteByte(value ? (byte)128 : (byte)0);
@@ -183,7 +179,7 @@ sealed class StringBitStringConverter : PgStreamingConverter<string>
         return sb.ToString();
     }
 
-    public override Size GetSize(SizeContext context, string value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, string value, ref object? writeState)
     {
         if (value.AsSpan().IndexOfAnyExcept('0', '1') is not -1 and var index)
             throw new ArgumentException($"Invalid bitstring character '{value[index]}' at index: {index}", nameof(value));
@@ -223,15 +219,26 @@ sealed class StringBitStringConverter : PgStreamingConverter<string>
     }
 }
 
-/// Note that for BIT(1), this resolver will return a bool by default, to align with SqlClient
-/// (see discussion https://github.com/npgsql/npgsql/pull/362#issuecomment-59622101).
-sealed class PolymorphicBitStringConverterResolver(PgTypeId bitString) : PolymorphicConverterResolver<object>(bitString)
+/// For BIT(1) columns specifically (read from a field with TypeModifier == 1), this provider returns a bool converter
+/// to align with SqlClient (see discussion https://github.com/npgsql/npgsql/pull/362#issuecomment-59622101).
+/// Otherwise we return a BitArray converter. Polymorphic writing through this provider is not supported.
+sealed class PolymorphicBitStringTypeInfoProvider(PgSerializerOptions options, PgTypeId bitString) : PgConcreteTypeInfoProvider<object>
 {
-    BoolBitStringConverter? _boolConverter;
-    BitArrayBitStringConverter? _bitArrayConverter;
+    readonly PgConcreteTypeInfo _boolConcreteTypeInfo = PgConcreteTypeInfo.Create(options, new BoolBitStringConverter(), bitString, supportsWriting: false);
+    readonly PgConcreteTypeInfo _bitArrayConcreteTypeInfo = PgConcreteTypeInfo.Create(options, new BitArrayBitStringConverter(), bitString, supportsWriting: false);
 
-    protected override PgConverter Get(Field? field)
-        => field?.TypeModifier is 1
-            ? _boolConverter ??= new BoolBitStringConverter()
-            : _bitArrayConverter ??= new BitArrayBitStringConverter();
+    // Dispatched concretes vary in advertised Type (bool vs BitArray) per field's TypeModifier.
+    internal override bool AllowConcreteVariance => true;
+
+    protected override PgConcreteTypeInfo GetDefaultCore(PgTypeId? pgTypeId)
+        => GetConcreteInfo(typeModifier: -1);
+
+    protected override PgConcreteTypeInfo? GetForValueCore(in ProviderValueContext context, object? value, ref object? writeState)
+        => throw new NotSupportedException("Polymorphic writing is not supported.");
+
+    protected override PgConcreteTypeInfo GetForFieldCore(in ProviderFieldContext context)
+        => GetConcreteInfo(context.TypeModifier);
+
+    PgConcreteTypeInfo GetConcreteInfo(int typeModifier)
+        => typeModifier is 1 ? _boolConcreteTypeInfo : _bitArrayConcreteTypeInfo;
 }

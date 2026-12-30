@@ -1,19 +1,19 @@
-﻿using System;
+using System;
 using System.Data;
 using System.Threading.Tasks;
 using NodaTime;
-using Npgsql.NodaTime.Properties;
-using Npgsql.Tests;
-using NpgsqlTypes;
+using YBNpgsql.NodaTime.Properties;
+using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
 // ReSharper disable AccessToModifiedClosure
 // ReSharper disable AccessToDisposedClosure
 
-namespace Npgsql.PluginTests;
+namespace YBNpgsql.PluginTests;
 
-public class NodaTimeTests : MultiplexingTestBase, IDisposable
+public class NodaTimeTests : TestBase, IDisposable
 {
     #region Timestamp without time zone
 
@@ -29,8 +29,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test, TestCaseSource(nameof(TimestampValues))]
     public Task Timestamp_as_LocalDateTime(LocalDateTime localDateTime, string sqlLiteral)
-        => AssertType(localDateTime, sqlLiteral, "timestamp without time zone", NpgsqlDbType.Timestamp, DbType.DateTime2,
-            isNpgsqlDbTypeInferredFromClrType: false);
+        => AssertType(localDateTime, sqlLiteral,
+            "timestamp without time zone", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.DateTime2, DbType.Object));
 
     [Test]
     public Task Timestamp_as_unspecified_DateTime()
@@ -38,19 +39,15 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Unspecified),
             "1998-04-12 13:26:38",
             "timestamp without time zone",
-            NpgsqlDbType.Timestamp,
-            DbType.DateTime2,
-            isDefaultForReading: false);
+            dbType: DbType.DateTime2, valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamp_as_long()
         => AssertType(
             -54297202000000,
             "1998-04-12 13:26:38",
-            "timestamp without time zone",
-            NpgsqlDbType.Timestamp,
-            DbType.DateTime2,
-            isDefault: false);
+            "timestamp without time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime2, DbType.Int64), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamp_cannot_use_as_Instant()
@@ -82,7 +79,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test]
     public Task Timestamp_cannot_write_utc_DateTime()
-        => AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc), "timestamp without time zone");
+        => AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc), "timestamp without time zone");
 
     [Test]
     public async Task Tsrange_as_NpgsqlRange_of_LocalDateTime()
@@ -93,8 +90,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new(1998, 4, 12, 15, 26, 38)),
             """["1998-04-12 13:26:38","1998-04-12 15:26:38"]""",
             "tsrange",
-            NpgsqlDbType.TimestampRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
         await AssertType(
             new [] { new NpgsqlRange<LocalDateTime>(
@@ -102,8 +98,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new(1998, 4, 12, 15, 26, 38)), },
             """{"[\"1998-04-12 13:26:38\",\"1998-04-12 15:26:38\"]"}""",
             "tsrange[]",
-            NpgsqlDbType.TimestampRange | NpgsqlDbType.Array,
-            isDefault: false, skipArrayCheck: true);
+            dataTypeInference: DataTypeInference.Nothing,
+            skipArrayCheck: true);
 
         await using var conn = await OpenConnectionAsync();
         if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -114,8 +110,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new(1998, 4, 12, 13, 26, 38),
                 new(1998, 4, 12, 15, 26, 38)), },
             """{["1998-04-12 13:26:38","1998-04-12 15:26:38"]}""",
-            "tsmultirange",
-            NpgsqlDbType.TimestampMultirange, isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            "tsmultirange", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
     }
 
     [Test]
@@ -136,8 +131,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             },
             """{["1998-04-12 13:26:38","1998-04-12 15:26:38"],["1998-04-13 13:26:38","1998-04-13 15:26:38"]}""",
             "tsmultirange",
-            NpgsqlDbType.TimestampMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            dataTypeInference: DataTypeInference.Nothing);
     }
 
     #endregion Timestamp without time zone
@@ -158,60 +152,49 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test, TestCaseSource(nameof(TimestamptzValues))]
     public Task Timestamptz_as_Instant(Instant instant, string sqlLiteral)
-        => AssertType(instant, sqlLiteral, "timestamp with time zone", NpgsqlDbType.TimestampTz, DbType.DateTime,
-            isNpgsqlDbTypeInferredFromClrType: false);
+        => AssertType(instant, sqlLiteral,
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.DateTime, DbType.Object));
 
     [Test]
     public Task Timestamptz_as_ZonedDateTime()
         => AssertType(
             new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc(),
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.DateTime, DbType.Object), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamptz_as_OffsetDateTime()
         => AssertType(
             new LocalDateTime(1998, 4, 12, 13, 26, 38).WithOffset(Offset.Zero),
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.DateTime, DbType.Object), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamptz_as_utc_DateTime()
         => AssertType(
             new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Utc),
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isDefaultForReading: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: DbType.DateTime, valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamptz_as_DateTimeOffset()
         => AssertType(
             new DateTimeOffset(1998, 4, 12, 13, 26, 38, TimeSpan.Zero),
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isDefaultForReading: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: DbType.DateTime, valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamptz_as_long()
         => AssertType(
             -54297202000000,
             "1998-04-12 15:26:38+02",
-            "timestamp with time zone",
-            NpgsqlDbType.TimestampTz,
-            DbType.DateTime,
-            isDefault: false);
+            "timestamp with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.DateTime, DbType.Int64), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Timestamptz_cannot_use_as_LocalDateTime()
@@ -219,19 +202,19 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test]
     public async Task Timestamptz_cannot_write_non_utc_ZonedDateTime()
-        => await AssertTypeUnsupportedWrite<ZonedDateTime, ArgumentException>(
+        => await AssertTypeUnsupportedWrite<ZonedDateTime, InvalidCastException, ArgumentException>(
             new LocalDateTime().InUtc().ToInstant().InZone(DateTimeZoneProviders.Tzdb["Europe/Berlin"]),
             "timestamp with time zone");
 
     [Test]
     public async Task Timestamptz_cannot_write_non_utc_OffsetDateTime()
-        => await AssertTypeUnsupportedWrite<OffsetDateTime, ArgumentException>(new LocalDateTime().WithOffset(Offset.FromHours(2)), "timestamp with time zone");
+        => await AssertTypeUnsupportedWrite<OffsetDateTime, InvalidCastException, ArgumentException>(new LocalDateTime().WithOffset(Offset.FromHours(2)), "timestamp with time zone");
 
     [Test]
     public async Task Timestamptz_cannot_write_non_utc_DateTime()
     {
-        await AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Unspecified), "timestamp with time zone");
-        await AssertTypeUnsupportedWrite<DateTime, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local), "timestamp with time zone");
+        await AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Unspecified), "timestamp with time zone");
+        await AssertTypeUnsupportedWrite<DateTime, InvalidCastException, ArgumentException>(new DateTime(1998, 4, 12, 13, 26, 38, DateTimeKind.Local), "timestamp with time zone");
     }
 
     [Test]
@@ -243,17 +226,14 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()),
             """["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02")""",
             "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
          await AssertType(
             new [] { new Interval(
                 new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(),
                 new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()), },
             """{"[\"1998-04-12 15:26:38+02\",\"1998-04-12 17:26:38+02\")"}""",
-            "tstzrange[]",
-            NpgsqlDbType.TimestampTzRange | NpgsqlDbType.Array,
-            isDefault: false, skipArrayCheck: true);
+            "tstzrange[]", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
          await using var conn = await OpenConnectionAsync();
          if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -264,8 +244,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                  new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(),
                  new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()), },
              """{["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02")}""",
-             "tstzmultirange",
-             NpgsqlDbType.TimestampTzMultirange, isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+             "tstzmultirange", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
     }
 
     [Test]
@@ -273,18 +252,14 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
         => AssertType(
             new Interval(new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(), null),
             """["1998-04-12 15:26:38+02",)""",
-            "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            "tstzrange", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
     [Test]
     public Task Tstzrange_with_no_start_as_Interval()
         => AssertType(
             new Interval(null, new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant()),
             """(,"1998-04-12 15:26:38+02")""",
-            "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            "tstzrange", dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
     [Test]
     public Task Tstzrange_with_no_start_or_end_as_Interval()
@@ -292,8 +267,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             new Interval(null, null),
             """(,)""",
             "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
     [Test]
     public Task Tstzrange_as_NpgsqlRange_of_Instant()
@@ -302,10 +276,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(),
                 new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()),
             """["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"]""",
-            "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false, skipArrayCheck: true);
+            "tstzrange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
 
     [Test]
     public Task Tstzrange_as_NpgsqlRange_of_ZonedDateTime()
@@ -314,10 +287,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc(),
                 new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc()),
             """["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"]""",
-            "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false, skipArrayCheck: true);
+            "tstzrange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
 
     [Test]
     public Task Tstzrange_as_NpgsqlRange_of_OffsetDateTime()
@@ -326,10 +298,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new LocalDateTime(1998, 4, 12, 13, 26, 38).WithOffset(Offset.Zero),
                 new LocalDateTime(1998, 4, 12, 15, 26, 38).WithOffset(Offset.Zero)),
             """["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"]""",
-            "tstzrange",
-            NpgsqlDbType.TimestampTzRange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false, skipArrayCheck: true);
+            "tstzrange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
 
     [Test]
     public async Task Tstzmultirange_as_array_of_Interval()
@@ -348,9 +319,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                     new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc().ToInstant()),
             },
             """{["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"),["1998-04-13 15:26:38+02","1998-04-13 17:26:38+02")}""",
-            "tstzmultirange",
-            NpgsqlDbType.TimestampTzMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            "tstzmultirange", dataTypeInference: DataTypeInference.Nothing);
     }
 
     [Test]
@@ -370,10 +339,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                     new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc().ToInstant()),
             },
             """{["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"],["1998-04-13 15:26:38+02","1998-04-13 17:26:38+02"]}""",
-            "tstzmultirange",
-            NpgsqlDbType.TimestampTzMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false);
+            "tstzmultirange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
     }
 
     [Test]
@@ -393,10 +360,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                     new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc()),
             },
             """{["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"],["1998-04-13 15:26:38+02","1998-04-13 17:26:38+02"]}""",
-            "tstzmultirange",
-            NpgsqlDbType.TimestampTzMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false);
+            "tstzmultirange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
     }
 
     [Test]
@@ -416,10 +381,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                     new LocalDateTime(1998, 4, 13, 15, 26, 38).WithOffset(Offset.Zero)),
             },
             """{["1998-04-12 15:26:38+02","1998-04-12 17:26:38+02"],["1998-04-13 15:26:38+02","1998-04-13 17:26:38+02"]}""",
-            "tstzmultirange",
-            NpgsqlDbType.TimestampTzMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false);
+            "tstzmultirange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
     }
 
     [Test]
@@ -427,30 +390,28 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
     {
         await using var conn = await OpenConnectionAsync();
 
-        await AssertType<Array>(
-            new[]
-            {
-                new Interval(
-                    new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(),
-                    new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()),
-                new Interval(
-                    new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant(),
-                    new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc().ToInstant()),
-                new Interval(
-                    new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant(),
-                    null),
-                new Interval(
-                    null,
-                    new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant()),
-                new Interval(
-                    null,
-                    null)
-            },
-            """{"[\"1998-04-12 15:26:38+02\",\"1998-04-12 17:26:38+02\")","[\"1998-04-13 15:26:38+02\",\"1998-04-13 17:26:38+02\")","[\"1998-04-13 15:26:38+02\",)","(,\"1998-04-13 15:26:38+02\")","(,)"}""",
-            "tstzrange[]",
-            NpgsqlDbType.TimestampTzRange | NpgsqlDbType.Array,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForWriting: false);
+        var value = new[]
+        {
+            new Interval(
+                new LocalDateTime(1998, 4, 12, 13, 26, 38).InUtc().ToInstant(),
+                new LocalDateTime(1998, 4, 12, 15, 26, 38).InUtc().ToInstant()),
+            new Interval(
+                new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant(),
+                new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc().ToInstant()),
+            new Interval(
+                new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant(),
+                null),
+            new Interval(
+                null,
+                new LocalDateTime(1998, 4, 13, 13, 26, 38).InUtc().ToInstant()),
+            new Interval(
+                null,
+                null)
+        };
+        const string sqlLiteral = """{"[\"1998-04-12 15:26:38+02\",\"1998-04-12 17:26:38+02\")","[\"1998-04-13 15:26:38+02\",\"1998-04-13 17:26:38+02\")","[\"1998-04-13 15:26:38+02\",)","(,\"1998-04-13 15:26:38+02\")","(,)"}""";
+
+        await AssertTypeWrite(conn, value, sqlLiteral, "tstzrange[]", dataTypeInference: DataTypeInference.Nothing);
+        await AssertTypeRead<Array>(conn, sqlLiteral, "tstzrange[]", value);
     }
 
     [Test]
@@ -469,10 +430,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                     new LocalDateTime(1998, 4, 13, 15, 26, 38).InUtc().ToInstant()),
             },
             """{"[\"1998-04-12 15:26:38+02\",\"1998-04-12 17:26:38+02\"]","[\"1998-04-13 15:26:38+02\",\"1998-04-13 17:26:38+02\"]"}""",
-            "tstzrange[]",
-            NpgsqlDbType.TimestampTzRange | NpgsqlDbType.Array,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefault: false);
+            "tstzrange[]", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
     }
 
     #endregion Timestamp with time zone
@@ -481,16 +440,21 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test]
     public Task Date_as_LocalDate()
-        => AssertType(new LocalDate(2020, 10, 1), "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date,
-            isNpgsqlDbTypeInferredFromClrType: false);
+        => AssertType(new LocalDate(2020, 10, 1), "2020-10-01",
+            "date", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.Date, DbType.Object));
 
     [Test]
     public Task Date_as_DateTime()
-        => AssertType(new DateTime(2020, 10, 1), "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefault: false);
+        => AssertType(new DateTime(2020, 10, 1), "2020-10-01",
+            "date", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Date, DbType.DateTime2), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Date_as_int()
-        => AssertType(7579, "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefault: false);
+        => AssertType(7579, "2020-10-01",
+            "date", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Date, DbType.Int32), valueTypeEqualsFieldType: false);
 
     [Test]
     public async Task Daterange_as_DateInterval()
@@ -499,15 +463,13 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             new DateInterval(new(2002, 3, 4), new(2002, 3, 6)),
             "[2002-03-04,2002-03-07)",
             "daterange",
-            NpgsqlDbType.DateRange,
-            isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true); // DateInterval<T>[] is mapped to multirange by default, not array; test separately
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true); // DateInterval<T>[] is mapped to multirange by default, not array; test separately
 
         await AssertType(
             new [] {new DateInterval(new(2002, 3, 4), new(2002, 3, 6))},
             """{"[2002-03-04,2002-03-07)"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefault: false, skipArrayCheck: true);
+            "daterange[]", dataTypeInference: DataTypeInference.Nothing,
+            skipArrayCheck: true);
 
         await using var conn = await OpenConnectionAsync();
         if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -516,9 +478,34 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
         await AssertType(
             new [] {new DateInterval(new(2002, 3, 4), new(2002, 3, 6))},
             """{[2002-03-04,2002-03-07)}""",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange, isNpgsqlDbTypeInferredFromClrType: false, skipArrayCheck: true);
+            "datemultirange", dataTypeInference: DataTypeInference.Nothing,
+            skipArrayCheck: true);
     }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6688")]
+    public async Task Empty_daterange_as_DateInterval_throws()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT '(2002-03-04,2002-03-05)'::daterange";
+
+        await using var reader = await cmd.ExecuteReaderAsync();
+        await reader.ReadAsync();
+
+        var range = reader.GetFieldValue<NpgsqlRange<DateOnly>>(0);
+        Assert.That(range.IsEmpty, Is.True);
+
+        var ex = Assert.Throws<InvalidCastException>(() => reader.GetFieldValue<DateInterval>(0));
+        Assert.That(ex.Message, Is.EqualTo("Cannot read an empty range as a NodaTime DateInterval."));
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6688")]
+    public Task Almost_max_value_DateInterval_roundtrip()
+        => AssertType(
+            new DateInterval(new(2002, 3, 4), new(9999, 12, 30)),
+            "[2002-03-04,9999-12-31)",
+            "daterange",
+            dataTypeInference: DataTypeInference.Nothing, skipArrayCheck: true);
 
     [Test]
     public async Task Daterange_as_NpgsqlRange_of_LocalDate()
@@ -526,17 +513,16 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
          await AssertType(
             new NpgsqlRange<LocalDate>(new(2002, 3, 4), true, new(2002, 3, 6), false),
             "[2002-03-04,2002-03-06)",
-            "daterange",
-            NpgsqlDbType.DateRange,
-            isNpgsqlDbTypeInferredFromClrType: false,
-            isDefaultForReading: false, skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
+            "daterange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true); // NpgsqlRange<T>[] is mapped to multirange by default, not array; test separately
 
          await AssertType(
              new [] { new NpgsqlRange<LocalDate>(new(2002, 3, 4), true, new(2002, 3, 6), false) },
              """{"[2002-03-04,2002-03-06)"}""",
-             "daterange[]",
-             NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-             isDefault: false, skipArrayCheck: true);
+             "daterange[]", dataTypeInference: DataTypeInference.Nothing,
+             valueTypeEqualsFieldType: false,
+             skipArrayCheck: true);
 
          await using var conn = await OpenConnectionAsync();
          if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -545,8 +531,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
          await AssertType(
              new [] { new NpgsqlRange<LocalDate>(new(2002, 3, 4), true, new(2002, 3, 6), false) },
              """{[2002-03-04,2002-03-06)}""",
-             "datemultirange",
-             NpgsqlDbType.DateMultirange, isDefault: false, skipArrayCheck: true);
+             "datemultirange", dataTypeInference: DataTypeInference.Nothing,
+             valueTypeEqualsFieldType: false,
+             skipArrayCheck: true);
     }
 
     [Test]
@@ -563,8 +550,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             },
             "{[2002-03-04,2002-03-06),[2002-03-08,2002-03-11)}",
             "datemultirange",
-            NpgsqlDbType.DateMultirange,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            dataTypeInference: DataTypeInference.Nothing);
     }
 
     [Test]
@@ -580,15 +566,13 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new NpgsqlRange<LocalDate>(new(2002, 3, 8), true, new(2002, 3, 11), false)
             },
             "{[2002-03-04,2002-03-06),[2002-03-08,2002-03-11)}",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange,
-            isDefaultForReading: false,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            "datemultirange", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
     }
 
     [Test]
     public Task Date_as_DateOnly()
-        => AssertType(new DateOnly(2020, 10, 1), "2020-10-01", "date", NpgsqlDbType.Date, DbType.Date, isDefaultForReading: false);
+        => AssertType(new DateOnly(2020, 10, 1), "2020-10-01", "date", dbType: DbType.Date, valueTypeEqualsFieldType: false);
 
     [Test]
     public async Task Daterange_as_NpgsqlRange_of_DateOnly()
@@ -597,15 +581,15 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             new NpgsqlRange<DateOnly>(new(2002, 3, 4), true, new(2002, 3, 6), false),
             "[2002-03-04,2002-03-06)",
             "daterange",
-            NpgsqlDbType.DateRange,
-            isDefaultForReading: false, skipArrayCheck: true);
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
 
         await AssertType(
             new [] { new NpgsqlRange<DateOnly>(new(2002, 3, 4), true, new(2002, 3, 6), false) },
             """{"[2002-03-04,2002-03-06)"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefault: false, skipArrayCheck: true);
+            "daterange[]", dataTypeInference: DataTypeInference.Mismatch,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
 
         await using var conn = await OpenConnectionAsync();
         if (conn.PostgreSqlVersion < new Version(14, 0))
@@ -614,8 +598,9 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
         await AssertType(
             new [] { new NpgsqlRange<DateOnly>(new(2002, 3, 4), true, new(2002, 3, 6), false) },
             """{[2002-03-04,2002-03-06)}""",
-            "datemultirange",
-            NpgsqlDbType.DateMultirange, isDefault: false, skipArrayCheck: true);
+            "datemultirange", dataTypeInference: DataTypeInference.Mismatch,
+            valueTypeEqualsFieldType: false,
+            skipArrayCheck: true);
     }
 
     [Test]
@@ -623,16 +608,15 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
     {
         await using var conn = await OpenConnectionAsync();
 
-        await AssertType<Array>(
-            new[]
-            {
-                new DateInterval(new(2002, 3, 4), new(2002, 3, 5)),
-                new DateInterval(new(2002, 3, 8), new(2002, 3, 10))
-            },
-            """{"[2002-03-04,2002-03-06)","[2002-03-08,2002-03-11)"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefaultForWriting: false);
+        var value = new[]
+        {
+            new DateInterval(new(2002, 3, 4), new(2002, 3, 5)),
+            new DateInterval(new(2002, 3, 8), new(2002, 3, 10))
+        };
+        const string sqlLiteral = """{"[2002-03-04,2002-03-06)","[2002-03-08,2002-03-11)"}""";
+
+        await AssertTypeWrite(conn, value, sqlLiteral, "daterange[]", dataTypeInference: DataTypeInference.Nothing);
+        await AssertTypeRead<Array>(conn, sqlLiteral, "daterange[]", value);
     }
 
     [Test]
@@ -647,9 +631,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
                 new NpgsqlRange<LocalDate>(new(2002, 3, 8), true, new(2002, 3, 11), false)
             },
             """{"[2002-03-04,2002-03-06)","[2002-03-08,2002-03-11)"}""",
-            "daterange[]",
-            NpgsqlDbType.DateRange | NpgsqlDbType.Array,
-            isDefault: false);
+            "daterange[]", dataTypeInference: DataTypeInference.Nothing, valueTypeEqualsFieldType: false);
     }
 
     #endregion Date
@@ -658,28 +640,25 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     [Test]
     public Task Time_as_LocalTime()
-        => AssertType(new LocalTime(10, 45, 34, 500), "10:45:34.5", "time without time zone", NpgsqlDbType.Time, DbType.Time,
-            isNpgsqlDbTypeInferredFromClrType: false);
+        => AssertType(new LocalTime(10, 45, 34, 500), "10:45:34.5",
+            "time without time zone", dataTypeInference: DataTypeInference.Nothing,
+            dbType: new(DbType.Time, DbType.Object));
 
     [Test]
     public Task Time_as_TimeSpan()
         => AssertType(
             new TimeSpan(0, 10, 45, 34, 500),
             "10:45:34.5",
-            "time without time zone",
-            NpgsqlDbType.Time,
-            DbType.Time,
-            isDefault: false);
+            "time without time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Time, DbType.Object), valueTypeEqualsFieldType: false);
 
     [Test]
     public Task Time_as_TimeOnly()
         => AssertType(
             new TimeOnly(10, 45, 34, 500),
             "10:45:34.5",
-            "time without time zone",
-            NpgsqlDbType.Time,
-            DbType.Time,
-            isDefaultForReading: false);
+            "time without time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: DbType.Time, valueTypeEqualsFieldType: false);
 
     #endregion Time
 
@@ -691,8 +670,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             new OffsetTime(new LocalTime(1, 2, 3, 4).PlusNanoseconds(5000), Offset.FromHoursAndMinutes(3, 30) + Offset.FromSeconds(5)),
             "01:02:03.004005+03:30:05",
             "time with time zone",
-            NpgsqlDbType.TimeTz,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            dataTypeInference: DataTypeInference.Nothing);
 
     [Test]
     public async Task TimeTz_as_DateTimeOffset()
@@ -700,14 +678,13 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
         await AssertTypeRead(
             "13:03:45.51+02",
             "time with time zone",
-            new DateTimeOffset(1, 1, 2, 13, 3, 45, 510, TimeSpan.FromHours(2)), isDefault: false);
+            new DateTimeOffset(1, 1, 2, 13, 3, 45, 510, TimeSpan.FromHours(2)), valueTypeEqualsFieldType: false);
 
         await AssertTypeWrite(
             new DateTimeOffset(1, 1, 1, 13, 3, 45, 510, TimeSpan.FromHours(2)),
             "13:03:45.51+02",
-            "time with time zone",
-            NpgsqlDbType.TimeTz,
-            isDefault: false);
+            "time with time zone", dataTypeInference: DataTypeInference.Mismatch,
+            dbType: new(DbType.Object, DbType.DateTime));
     }
 
     #endregion Time with time zone
@@ -731,8 +708,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             }.Build().Normalize(),
             "1 year 2 mons 25 days 05:06:07.008009",
             "interval",
-            NpgsqlDbType.Interval,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            dataTypeInference: DataTypeInference.Nothing);
 
     [Test]
     public Task Interval_as_Duration()
@@ -740,10 +716,8 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
             Duration.FromDays(5) + Duration.FromMinutes(4) + Duration.FromSeconds(3) + Duration.FromMilliseconds(2) +
             Duration.FromNanoseconds(1000),
             "5 days 00:04:03.002001",
-            "interval",
-            NpgsqlDbType.Interval,
-            isDefaultForReading: false,
-            isNpgsqlDbTypeInferredFromClrType: false);
+            "interval", dataTypeInference: DataTypeInference.Nothing,
+            valueTypeEqualsFieldType: false);
 
     [Test]
     public async Task Interval_as_Duration_with_months_fails()
@@ -813,8 +787,7 @@ public class NodaTimeTests : MultiplexingTestBase, IDisposable
 
     protected override NpgsqlDataSource DataSource { get; }
 
-    public NodaTimeTests(MultiplexingMode multiplexingMode)
-        : base(multiplexingMode)
+    public NodaTimeTests()
     {
         var builder = CreateDataSourceBuilder();
         builder.UseNodaTime();

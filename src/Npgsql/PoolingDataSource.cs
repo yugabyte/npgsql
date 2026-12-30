@@ -1,16 +1,15 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using System.Transactions;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.Util;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 class PoolingDataSource : NpgsqlDataSource
 {
@@ -75,14 +74,14 @@ class PoolingDataSource : NpgsqlDataSource
     internal PoolingDataSource(
         NpgsqlConnectionStringBuilder settings,
         NpgsqlDataSourceConfiguration dataSourceConfig)
-        : base(settings, dataSourceConfig)
+        : base(settings, dataSourceConfig, reportMetrics: true)
     {
         if (settings.MaxPoolSize < settings.MinPoolSize)
             throw new ArgumentException($"Connection can't have 'Max Pool Size' {settings.MaxPoolSize} under 'Min Pool Size' {settings.MinPoolSize}");
 
         // We enforce Max Pool Size, so no need to to create a bounded channel (which is less efficient)
-        // On the consuming side, we have the multiplexing write loop but also non-multiplexing Rents
-        // On the producing side, we have connections being released back into the pool (both multiplexing and not)
+        // On the consuming side, we have Rents
+        // On the producing side, we have connections being released back into the pool
         var idleChannel = Channel.CreateUnbounded<NpgsqlConnector?>();
         _idleConnectorReader = idleChannel.Reader;
         IdleConnectorWriter = idleChannel.Writer;
@@ -97,7 +96,8 @@ class PoolingDataSource : NpgsqlDataSource
         if (connectionIdleLifetime < pruningSamplingInterval)
             throw new ArgumentException($"Connection can't have {nameof(settings.ConnectionIdleLifetime)} {connectionIdleLifetime} under {nameof(settings.ConnectionPruningInterval)} {pruningSamplingInterval}");
 
-        _pruningTimer = new Timer(PruningTimerCallback, this, Timeout.Infinite, Timeout.Infinite);
+        using (ExecutionContext.SuppressFlow()) // Don't capture the current ExecutionContext and its AsyncLocals onto the timer causing them to live forever
+            _pruningTimer = new Timer(PruningTimerCallback, this, Timeout.Infinite, Timeout.Infinite);
         _pruningSampleSize = DivideRoundingUp(settings.ConnectionIdleLifetime, settings.ConnectionPruningInterval);
         _pruningMedianIndex = DivideRoundingUp(_pruningSampleSize, 2) - 1; // - 1 to go from length to index
         _pruningSamplingInterval = pruningSamplingInterval;
@@ -111,6 +111,12 @@ class PoolingDataSource : NpgsqlDataSource
     }
 
     static SemaphoreSlim SyncOverAsyncSemaphore { get; } = new(Math.Max(1, Environment.ProcessorCount / 2));
+    internal override bool NeedsRefresh()
+    {
+        return false;
+    }
+
+    internal override bool Refresh() => throw new NotImplementedException();
 
     internal sealed override ValueTask<NpgsqlConnector> Get(
         NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
@@ -212,10 +218,16 @@ class PoolingDataSource : NpgsqlDataSource
         return false;
     }
 
+    internal override bool TryGetIdleConnector(NpgsqlConnectionStringBuilder originalConnString, out NpgsqlConnector? connector) => throw new NotImplementedException();
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    bool CheckIdleConnector([NotNullWhen(true)] NpgsqlConnector? connector)
+    protected bool CheckIdleConnector([NotNullWhen(true)] NpgsqlConnector? connector)
     {
         if (connector is null)
+            return false;
+
+        // A stale entry: someone else already took this connector out of the pool, and it may be in use.
+        if (Interlocked.CompareExchange(ref connector.IdleInPool, 0, 1) != 1)
             return false;
 
         // Only decrement when the connector has a value.
@@ -238,19 +250,12 @@ class PoolingDataSource : NpgsqlDataSource
             return false;
         }
 
-        // The connector directly references the data source type mapper into the connector, to protect it against changes by a concurrent
+        // The connector directly references the current reloadable state reference, to protect it against changes by a concurrent
         // ReloadTypes. We update them here before returning the connector from the pool.
-        Debug.Assert(SerializerOptions is not null);
-        Debug.Assert(DatabaseInfo is not null);
-        connector.SerializerOptions = SerializerOptions;
-        connector.DatabaseInfo = DatabaseInfo;
+        connector.ReloadableState = CurrentReloadableState;
 
         Debug.Assert(connector.State == ConnectorState.Ready,
             $"Got idle connector but {nameof(connector.State)} is {connector.State}");
-        Debug.Assert(connector.CommandsInFlightCount == 0,
-            $"Got idle connector but {nameof(connector.CommandsInFlightCount)} is {connector.CommandsInFlightCount}");
-        Debug.Assert(connector.MultiplexAsyncWritingLock == 0,
-            $"Got idle connector but {nameof(connector.MultiplexAsyncWritingLock)} is 1");
 
         return true;
     }
@@ -310,11 +315,13 @@ class PoolingDataSource : NpgsqlDataSource
         return null;
     }
 
-    internal sealed override void Return(NpgsqlConnector connector)
+    internal override ValueTask<NpgsqlConnector?> OpenNewConnector(NpgsqlConnection conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken,
+        NpgsqlConnectionStringBuilder settings) =>
+        throw new NotImplementedException();
+
+    internal override void Return(NpgsqlConnector connector)
     {
         Debug.Assert(!connector.InTransaction);
-        Debug.Assert(connector.MultiplexAsyncWritingLock == 0 || connector.IsBroken || connector.IsClosed,
-            $"About to return multiplexing connector to the pool, but {nameof(connector.MultiplexAsyncWritingLock)} is {connector.MultiplexAsyncWritingLock}");
 
         // If Clear/ClearAll has been been called since this connector was first opened,
         // throw it away. The same if it's broken (in which case CloseConnector is only
@@ -326,6 +333,8 @@ class PoolingDataSource : NpgsqlDataSource
         }
 
         // Statement order is important since we have synchronous completions on the channel.
+        // Set for every pool, not just YBPoolingWrapperDataSource: CheckIdleConnector claims through this flag.
+        Volatile.Write(ref connector.IdleInPool, 1);
         Interlocked.Increment(ref _idleCount);
         var written = IdleConnectorWriter.TryWrite(connector);
         Debug.Assert(written);
@@ -356,7 +365,7 @@ class PoolingDataSource : NpgsqlDataSource
         }
     }
 
-    void CloseConnector(NpgsqlConnector connector)
+    protected void CloseConnector(NpgsqlConnector connector)
     {
         try
         {

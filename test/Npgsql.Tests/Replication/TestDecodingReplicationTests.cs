@@ -1,18 +1,17 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
-using Npgsql.Replication;
-using Npgsql.Replication.TestDecoding;
+using YBNpgsql.Replication;
+using YBNpgsql.Replication.TestDecoding;
 
-namespace Npgsql.Tests.Replication;
+namespace YBNpgsql.Tests.Replication;
 
 /// <summary>
 /// These tests are meant to run on PostgreSQL versions back to 9.4 where the
 /// implementation of logical replication was still somewhat incomplete.
 /// Please don't change them without confirming that they still work on those old versions.
 /// </summary>
-[Platform(Exclude = "MacOsX", Reason = "Replication tests are flaky in CI on Mac")]
 [NonParallelizable] // These tests aren't designed to be parallelizable
 public class TestDecodingReplicationTests : SafeReplicationTestBase<LogicalReplicationConnection>
 {
@@ -327,7 +326,7 @@ INSERT INTO {tableName} (name) VALUES ('val'), ('val2');
 
     static async ValueTask<TestDecodingData> NextMessage(IAsyncEnumerator<TestDecodingData> enumerator)
     {
-        Assert.True(await enumerator.MoveNextAsync());
+        Assert.That(await enumerator.MoveNextAsync());
         return enumerator.Current!;
     }
 

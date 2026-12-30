@@ -13,15 +13,15 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Npgsql.BackendMessages;
-using Npgsql.Internal;
-using Npgsql.Internal.Converters;
-using Npgsql.PostgresTypes;
-using Npgsql.Schema;
-using NpgsqlTypes;
-using static Npgsql.Util.Statics;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Converters;
+using YBNpgsql.PostgresTypes;
+using YBNpgsql.Schema;
+using YBNpgsqlTypes;
+using static YBNpgsql.Util.Statics;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Reads a forward-only stream of rows from a data source.
@@ -30,6 +30,7 @@ namespace Npgsql;
 public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 #pragma warning restore CA1010
 {
+    const int DbNullSentinel = -1;
     static readonly Task<bool> TrueTask = Task.FromResult(true);
     static readonly Task<bool> FalseTask = Task.FromResult(false);
 
@@ -43,8 +44,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     CommandBehavior _behavior;
 
     /// <summary>
-    /// In multiplexing, this is <see langword="null" /> as the sending is managed in the write multiplexing loop,
-    /// and does not need to be awaited by the reader.
+    /// The task for writing this command's messages. Awaited on reader cleanup.
     /// </summary>
     Task? _sendTask;
 
@@ -71,7 +71,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     int _columnsStartPos;
 
     /// <summary>
-    /// The index of the column that we're on, i.e. that has already been parsed, is
+    /// The index of the column that we're on, i.e. that has already been parsed,
     /// is memory and can be retrieved. Initialized to -1, which means we're on the column
     /// count (which comes before the first column).
     /// </summary>
@@ -91,6 +91,17 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     bool _isRowBuffered;
 
     /// <summary>
+    /// Gets or sets whether the current row is fully buffered in memory.
+    /// When <see langword="false"/>, async reads will go through the real async converter path rather than the sync shortcut.
+    /// </summary>
+    /// <remarks>Settable for testing purposes.</remarks>
+    internal bool IsRowBuffered
+    {
+        get => _isRowBuffered;
+        set => _isRowBuffered = value;
+    }
+
+    /// <summary>
     /// The RowDescription message for the current resultset being processed
     /// </summary>
     internal RowDescriptionMessage? RowDescription;
@@ -100,7 +111,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// <summary>
     /// Stores the last converter info resolved by column, to speed up repeated reading.
     /// </summary>
-    ColumnInfo[]? ColumnInfoCache { get; set; }
+    ReadConversionContext[]? ConversionContextCache { get; set; }
 
     ulong? _recordsAffected;
 
@@ -135,7 +146,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         long startTimestamp = 0,
         Task? sendTask = null)
     {
-        Debug.Assert(ColumnInfoCache is null);
+        Debug.Assert(ConversionContextCache is null);
         Command = command;
         _connection = command.InternalConnection;
         _behavior = behavior;
@@ -353,7 +364,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
             var statementIndex = StatementIndex;
             if (statementIndex >= 0)
             {
-                if (RowDescription is { } description && statements[statementIndex].IsPrepared && ColumnInfoCache is { } cache)
+                if (RowDescription is { } description && statements[statementIndex].IsPrepared && ConversionContextCache is { } cache)
                     description.SetColumnInfoCache(new(cache, 0, ColumnCount));
 
                 if (statementIndex is 0 && _behavior.HasFlag(CommandBehavior.SingleResult) && !isConsuming)
@@ -418,16 +429,16 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
                 if (RowDescription is not null)
                 {
-                    if (ColumnInfoCache?.Length >= ColumnCount)
-                        Array.Clear(ColumnInfoCache, 0, ColumnCount);
+                    if (ConversionContextCache?.Length >= ColumnCount)
+                        Array.Clear(ConversionContextCache, 0, ColumnCount);
                     else
                     {
-                        if (ColumnInfoCache is { } cache)
-                            ArrayPool<ColumnInfo>.Shared.Return(cache, clearArray: true);
-                        ColumnInfoCache = ArrayPool<ColumnInfo>.Shared.Rent(ColumnCount);
+                        if (ConversionContextCache is { } cache)
+                            ArrayPool<ReadConversionContext>.Shared.Return(cache, clearArray: true);
+                        ConversionContextCache = ArrayPool<ReadConversionContext>.Shared.Rent(ColumnCount);
                     }
                     if (statement.IsPrepared)
-                        RowDescription.LoadColumnInfoCache(Connector.SerializerOptions, ColumnInfoCache);
+                        RowDescription.LoadColumnInfoCache(Connector.SerializerOptions, ConversionContextCache);
                 }
                 else
                 {
@@ -459,26 +470,9 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                     continue;
                 }
 
-                if ((Command.WrappingBatch is not null || StatementIndex is 0) && Command.InternalBatchCommands[StatementIndex]._parameters?.HasOutputParameters == true)
+                if ((Command.WrappingBatch is not null || StatementIndex is 0) && Command.InternalBatchCommands[StatementIndex] is { HasOutputParameters: true } command)
                 {
-                    // If output parameters are present and this is the first row of the resultset,
-                    // we must always read it in non-sequential mode because it will be traversed twice (once
-                    // here for the parameters, then as a regular row).
-                    msg = await Connector.ReadMessage(async).ConfigureAwait(false);
-                    ProcessMessage(msg);
-                    if (msg.Code == BackendMessageCode.DataRow)
-                    {
-                        try
-                        {
-                            PopulateOutputParameters(Command.InternalBatchCommands[StatementIndex]._parameters!);
-                        }
-                        catch (Exception e)
-                        {
-                            // TODO: ideally we should flow down to global exception filter and consume there
-                            await Consume(async, firstException: e).ConfigureAwait(false);
-                            throw;
-                        }
-                    }
+                    msg = await ReadMessageWithOutputParameters(async, command).ConfigureAwait(false);
                 }
                 else
                 {
@@ -516,7 +510,8 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                 var statement = _statements[StatementIndex];
 
                 // Reference the triggering statement from the exception
-                postgresException.BatchCommand = statement;
+                if (Connector.Settings.IncludeFailedBatchedCommand)
+                    postgresException.BatchCommand = statement;
 
                 // Prevent the command or batch from being recycled (by the connection) when it's disposed. This is important since
                 // the exception is very likely to escape the using statement of the command, and by that time some other user may
@@ -532,8 +527,6 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                 {
                     preparedStatement.State = PreparedState.Invalidated;
                     Command.ResetPreparation();
-                    foreach (var s in Command.InternalBatchCommands)
-                        s.ResetPreparation();
                 }
             }
 
@@ -594,8 +587,8 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                     ProcessMessage(completedMsg);
 
                     var statement = _statements[StatementIndex];
-                    if (statement.IsPrepared && ColumnInfoCache is not null)
-                        RowDescription!.SetColumnInfoCache(new(ColumnInfoCache, 0, ColumnCount));
+                    if (statement.IsPrepared && ConversionContextCache is not null)
+                        RowDescription!.SetColumnInfoCache(new(ConversionContextCache, 0, ColumnCount));
 
                     if (statement.AppendErrorBarrier ?? Command.EnableErrorBarriers)
                         Expect<ReadyForQueryMessage>(await Connector.ReadMessage(async).ConfigureAwait(false), Connector);
@@ -611,51 +604,54 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
-
-    void PopulateOutputParameters(NpgsqlParameterCollection parameters)
+    async ValueTask<IBackendMessage> ReadMessageWithOutputParameters(bool async, NpgsqlBatchCommand command)
     {
-        // The first row in a stored procedure command that has output parameters needs to be traversed twice -
-        // once for populating the output parameters and once for the actual result set traversal. So in this
-        // case we can't be sequential.
-        Debug.Assert(RowDescription != null);
-        Debug.Assert(State == ReaderState.BeforeResult);
-
-        var currentPosition = Buffer.ReadPosition;
-
-        // Temporarily set our state to InResult to allow us to read the values
-        State = ReaderState.InResult;
-
-        var pending = new Queue<object>();
-        var taken = new List<NpgsqlParameter>();
-        for (var i = 0; i < ColumnCount; i++)
+        // If output parameters are present and this is the first row of the resultset,
+        // we must always read it in non-sequential mode because it will be traversed twice (once
+        // here for the parameters, then as a regular row).
+        var msg = await Connector.ReadMessage(async, dataRowLoadingMode: DataRowLoadingMode.NonSequential).ConfigureAwait(false);
+        ProcessMessage(msg);
+        if (msg.Code == BackendMessageCode.DataRow)
         {
-            if (parameters.TryGetValue(GetName(i), out var p) && p.IsOutputDirection)
+            Debug.Assert(RowDescription != null);
+            Debug.Assert(State == ReaderState.BeforeResult);
+
+            try
             {
-                p.Value = GetValue(i);
-                taken.Add(p);
+                // Temporarily set our state to InResult and non-sequential to allow us to read the values, and in any order.
+                var isSequential = _isSequential;
+                var currentPosition = Buffer.ReadPosition;
+                State = ReaderState.InResult;
+                _isSequential = false;
+                try
+                {
+                    command.PopulateOutputParameters(this, _commandLogger);
+
+                    // On success we want to revert any row and column state for the user to be able to read the same row again.
+                    if (async)
+                        await PgReader.CommitAsync().ConfigureAwait(false);
+                    else
+                        PgReader.Commit();
+
+                    State = ReaderState.BeforeResult; // Set the state back
+                    Buffer.ReadPosition = currentPosition; // Restore position
+                    _column = -1;
+                }
+                finally
+                {
+                    // To be on the safe side we always revert this CommandBehavior state change, including on failure.
+                    _isSequential = isSequential;
+                }
             }
-            else
-                pending.Enqueue(GetValue(i));
+            catch (Exception e)
+            {
+                // TODO: ideally we should flow down to global exception filter and consume there
+                await Consume(async, firstException: e).ConfigureAwait(false);
+                throw;
+            }
         }
 
-        // Not sure where this odd behavior comes from: all output parameters which did not get matched by
-        // name now get populated with column values which weren't matched. Keeping this for backwards compat,
-        // opened #2252 for investigation.
-        foreach (var p in (IEnumerable<NpgsqlParameter>)parameters)
-        {
-            if (!p.IsOutputDirection || taken.Contains(p))
-                continue;
-
-            if (pending.Count == 0)
-                break;
-            p.Value = pending.Dequeue();
-        }
-
-        PgReader.Commit();
-        State = ReaderState.BeforeResult; // Set the state back
-        Buffer.ReadPosition = currentPosition; // Restore position
-
-        _column = -1;
+        return msg;
     }
 
     /// <summary>
@@ -713,7 +709,11 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                         break;
                     case BackendMessageCode.RowDescription:
                         // We have a resultset
-                        RowDescription = _statements[StatementIndex].Description = (RowDescriptionMessage)msg;
+                        // RowDescription messages are cached on the connector, but if we're auto-preparing, we need to
+                        // clone our own copy which will last beyond the lifetime of this invocation.
+                        RowDescription = _statements[StatementIndex].Description = preparedStatement == null
+                            ? (RowDescriptionMessage)msg
+                            : ((RowDescriptionMessage)msg).Clone();
                         Command.FixupRowDescription(RowDescription, StatementIndex == 0);
                         break;
                     default:
@@ -734,17 +734,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
                 // Found a resultset
                 if (RowDescription is not null)
-                {
-                    if (ColumnInfoCache?.Length >= ColumnCount)
-                        Array.Clear(ColumnInfoCache, 0, ColumnCount);
-                    else
-                    {
-                        if (ColumnInfoCache is { } cache)
-                            ArrayPool<ColumnInfo>.Shared.Return(cache, clearArray: true);
-                        ColumnInfoCache = ArrayPool<ColumnInfo>.Shared.Rent(ColumnCount);
-                    }
                     return true;
-                }
             }
 
             State = ReaderState.Consumed;
@@ -760,7 +750,9 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
             // Reference the triggering statement from the exception
             if (e is PostgresException postgresException && StatementIndex >= 0 && StatementIndex < _statements.Count)
             {
-                postgresException.BatchCommand = _statements[StatementIndex];
+                // Reference the triggering statement from the exception
+                if (Connector.Settings.IncludeFailedBatchedCommand)
+                    postgresException.BatchCommand = _statements[StatementIndex];
 
                 // Prevent the command or batch from being recycled (by the connection) when it's disposed. This is important since
                 // the exception is very likely to escape the using statement of the command, and by that time some other user may
@@ -806,10 +798,13 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         // (see #2003)
         if (!ReferenceEquals(Buffer, Connector.ReadBuffer))
             Buffer = Connector.ReadBuffer;
+
+        Buffer.PgReader.StreamCanSeek = !_isSequential;
+
         // We assume that the row's number of columns is identical to the description's
         var numColumns = Buffer.ReadInt16();
         if (ColumnCount != numColumns)
-            ThrowHelper.ThrowArgumentException($"Row's number of columns ({numColumns}) differs from the row description's ({ColumnCount})");
+            ThrowColumnCountMismatch(numColumns);
 
         var readPosition = Buffer.ReadPosition;
         var msgRemainder = dataRow.Length - sizeof(short);
@@ -869,6 +864,10 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                 break;
             }
         }
+
+        // Moved to separate method to avoid 400 bytes of string interpolation code
+        void ThrowColumnCountMismatch(short columnsCount)
+            => ThrowHelper.ThrowArgumentException($"Row's number of columns ({columnsCount}) differs from the row description's ({ColumnCount})");
     }
 
     #endregion
@@ -979,13 +978,22 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// Consumes all result sets for this reader, leaving the connector ready for sending and processing further
     /// queries
     /// </summary>
-    async Task Consume(bool async, Exception? firstException = null)
+    async ValueTask Consume(bool async, Exception? firstException = null)
     {
         var exceptions = firstException is null ? null : new List<Exception> { firstException };
 
         // Skip over the other result sets. Note that this does tally records affected from CommandComplete messages, and properly sets
         // state for auto-prepared statements
-        while (true)
+        //
+        // The only exception is when the connector is broken (which can happen in the middle of consuming)
+        // As then there is no point in going forward.
+        // An exception to the exception above is when connector is concurrently closed while
+        // the reader is still going over the result set.
+        // While this is undefined behavior and user error, we should try to at least do our best to not loop indefinitely.
+        //
+        // While we can also check our local state (State == Closed)
+        // It's probably better to rely on connector since it's private and its state can't be changed
+        while (Connector.IsConnected)
         {
             try
             {
@@ -1031,8 +1039,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         catch (Exception ex)
         {
             // In the case of a PostgresException (or multiple ones, if we have error barriers), the reader's state has already been set
-            // to Disposed in Close above; in multiplexing, we also unbind the connector (with its reader), and at that point it can be used
-            // by other consumers. Therefore, we only set the state fo Disposed if the exception *wasn't* a PostgresException.
+            // to Disposed in Close above. Therefore, we only set the state to Disposed if the exception *wasn't* a PostgresException.
             if (!(ex is PostgresException ||
                   ex is NpgsqlException { InnerException: AggregateException aggregateException } &&
                   AllPostgresExceptions(aggregateException.InnerExceptions)))
@@ -1060,8 +1067,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         catch (Exception ex)
         {
             // In the case of a PostgresException (or multiple ones, if we have error barriers), the reader's state has already been set
-            // to Disposed in Close above; in multiplexing, we also unbind the connector (with its reader), and at that point it can be used
-            // by other consumers. Therefore, we only set the state to Disposed if the exception *wasn't* a PostgresException.
+            // to Disposed in Close above. Therefore, we only set the state to Disposed if the exception *wasn't* a PostgresException.
             if (!(ex is PostgresException ||
                   ex is NpgsqlException { InnerException: AggregateException aggregateException } &&
                   AllPostgresExceptions(aggregateException.InnerExceptions)))
@@ -1159,7 +1165,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     {
         LogMessages.ReaderCleanup(_commandLogger, Connector.Id);
 
-        // If multiplexing isn't on, _sendTask contains the task for the writing of this command.
+        // _sendTask contains the task for the writing of this command.
         // Make sure that this task, which may have executed asynchronously and in parallel with the reading,
         // has completed, throwing any exceptions it generated. If we don't do this, there's the possibility of a race condition where the
         // user executes a new command after reader.Dispose() returns, but some additional write stuff is still finishing up from the last
@@ -1191,11 +1197,17 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
             }
         }
 
-        if (ColumnInfoCache is { } cache)
+        if (ConversionContextCache is { } cache)
         {
-            ColumnInfoCache = null;
-            ArrayPool<ColumnInfo>.Shared.Return(cache, clearArray: true);
+            ConversionContextCache = null;
+            ArrayPool<ReadConversionContext>.Shared.Return(cache, clearArray: true);
         }
+
+        // Drop any reference to a potential oversized buffer.
+        Buffer = null!;
+        // Reset reader so the next command doesn't inherit our setup.
+        if (!Connector.IsBroken)
+            Connector.ReadBuffer.PgReader.Reset();
 
         State = ReaderState.Closed;
         Command.State = CommandState.Idle;
@@ -1206,30 +1218,13 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         Connector.DataSource.MetricsReporter.ReportCommandStop(_startTimestamp);
         Connector.EndUserAction();
 
-        // The reader shouldn't be unbound, if we're disposing - so the state is set prematurely
         if (isDisposing)
             State = ReaderState.Disposed;
 
-        if (_connection?.ConnectorBindingScope == ConnectorBindingScope.Reader)
-        {
-            UnbindIfNecessary();
-
-            // TODO: Refactor... Use proper scope
-            _connection.Connector = null;
-            Connector.Connection = null;
-            _connection.ConnectorBindingScope = ConnectorBindingScope.None;
-
-            // If the reader is being closed as part of the connection closing, we don't apply
-            // the reader's CommandBehavior.CloseConnection
-            if (_behavior.HasFlag(CommandBehavior.CloseConnection) && !connectionClosing)
-                _connection.Close();
-
-            Connector.ReaderCompleted.SetResult(null);
-        }
-        else if (_behavior.HasFlag(CommandBehavior.CloseConnection) && !connectionClosing)
+        if (_behavior.HasFlag(CommandBehavior.CloseConnection) && !connectionClosing)
         {
             Debug.Assert(_connection is not null);
-            _connection.Close();
+            await _connection.Close(async).ConfigureAwait(false);
         }
 
         if (ReaderClosed != null)
@@ -1358,7 +1353,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// Gets the value of the specified column as a TimeSpan,
     /// </summary>
     /// <remarks>
-    /// PostgreSQL's interval type has has a resolution of 1 microsecond and ranges from
+    /// PostgreSQL's interval type has a resolution of 1 microsecond and ranges from
     /// -178000000 to 178000000 years, while .NET's TimeSpan has a resolution of 100 nanoseconds
     /// and ranges from roughly -29247 to 29247 years.
     /// See https://www.postgresql.org/docs/current/static/datatype-datetime.html
@@ -1372,7 +1367,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     /// <summary>
     /// Returns a nested data reader for the requested column.
-    /// The column type must be a record or a to Npgsql known composite type, or an array thereof.
+    /// The column type must be a record or a Npgsql known composite type, or an array thereof.
     /// Currently only supported in non-sequential mode.
     /// </summary>
     /// <param name="ordinal">The zero-based column ordinal.</param>
@@ -1391,27 +1386,28 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         if (field.DataFormat is DataFormat.Text || (elementType.InternalName != "record" && compositeType == null))
             ThrowHelper.ThrowInvalidCastException("GetData() not supported for type " + field.TypeDisplayName);
 
-        if (SeekToColumn(ordinal, field.DataFormat, resumableOp: true) is -1)
+        if (SeekToColumn(ordinal, field.DataFormat, resumableOp: true) is DbNullSentinel)
             ThrowHelper.ThrowInvalidCastException_NoValue(field);
 
         Debug.Assert(!PgReader.NestedInitialized, "Unexpected nested read active, Seek(0) would seek to the start of the nested data.");
-        PgReader.Seek(0);
+        var reader = PgReader;
+        reader.Seek(0);
 
-        var reader = CachedFreeNestedDataReader;
-        if (reader != null)
+        var nestedReader = CachedFreeNestedDataReader;
+        if (nestedReader != null)
         {
             CachedFreeNestedDataReader = null;
-            reader.Init(compositeType);
+            nestedReader.Init(compositeType);
         }
         else
         {
-            reader = new NpgsqlNestedDataReader(this, null, 1, compositeType);
+            nestedReader = new NpgsqlNestedDataReader(this, null, 1, compositeType);
         }
         if (isArray)
-            reader.InitArray();
+            nestedReader.InitArray();
         else
-            reader.InitSingleRow();
-        return reader;
+            nestedReader.InitSingleRow();
+        return nestedReader;
     }
 
     #endregion
@@ -1439,23 +1435,24 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         if (buffer != null && (length < 0 || length > buffer.Length - bufferOffset))
             ThrowHelper.ThrowIndexOutOfRangeException("bufferOffset must be between 0 and {0}", buffer.Length - bufferOffset);
 
-        if (SeekToColumn(ordinal, field.DataFormat, resumableOp: true) is var columnLength && columnLength is -1)
+        if (SeekToColumn(ordinal, field.DataFormat, resumableOp: true) is var columnLength && columnLength is DbNullSentinel)
             ThrowHelper.ThrowInvalidCastException_NoValue(field);
 
         if (buffer is null)
             return columnLength;
 
         // Check whether any sequential seek is contractually sound (even though we might be able to satisfy rewinds we make sure we won't).
-        if (_isSequential && PgReader.IsFieldConsumed((int)dataOffset))
+        var reader = PgReader;
+        if (_isSequential && reader.IsFieldPastOffset((int)dataOffset))
             ThrowHelper.ThrowInvalidOperationException("Attempt to read a position in the column which has already been read");
 
         // Move to offset
-        Debug.Assert(!PgReader.NestedInitialized, "Unexpected nested read active, Seek(0) would seek to the start of the nested data.");
-        var remaining = PgReader.Seek((int)dataOffset);
+        Debug.Assert(!reader.NestedInitialized, "Unexpected nested read active, Seek(0) would seek to the start of the nested data.");
+        reader.Seek((int)dataOffset);
 
         // At offset, read into buffer.
-        length = Math.Min(length, remaining);
-        PgReader.ReadBytes(new Span<byte>(buffer, bufferOffset, length));
+        length = Math.Min(length, reader.CurrentRemaining);
+        reader.ReadBytes(new Span<byte>(buffer, bufferOffset, length));
         return length;
     }
 
@@ -1496,7 +1493,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         ThrowIfNotInResult();
 
         // Check whether we have a GetChars implementation for this column type.
-        var field = GetInfo(ordinal, typeof(GetChars), out var converter, out var bufferRequirement, out var asObject);
+        var context = GetConversionContext(ordinal, typeof(GetChars));
 
         if (dataOffset is < 0 or > int.MaxValue)
             ThrowHelper.ThrowArgumentOutOfRangeException(nameof(dataOffset), "dataOffset must be between 0 and {0}", int.MaxValue);
@@ -1505,23 +1502,17 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         if (buffer != null && (length < 0 || length > buffer.Length - bufferOffset))
             ThrowHelper.ThrowIndexOutOfRangeException("bufferOffset must be between 0 and {0}", buffer.Length - bufferOffset);
 
-        if (SeekToColumn(ordinal, field, resumableOp: true) is -1)
+        var reader = PgReader;
+        if (SeekToColumn(ordinal, context.Binding.DataFormat, resumableOp: true) is DbNullSentinel)
             ThrowHelper.ThrowInvalidCastException_NoValue(RowDescription[ordinal]);
 
-        var reader = PgReader;
         dataOffset = buffer is null ? 0 : dataOffset;
-        if (_isSequential && reader.CharsRead > dataOffset)
+        if (_isSequential && reader.GetCharsRead > dataOffset)
             ThrowHelper.ThrowInvalidOperationException("Attempt to read a position in the column which has already been read");
 
         reader.StartCharsRead(checked((int)dataOffset),
             buffer is not null ? new ArraySegment<char>(buffer, bufferOffset, length) : (ArraySegment<char>?)null);
-
-        reader.StartRead(bufferRequirement);
-        var result = asObject
-            ? (GetChars)converter.ReadAsObject(reader)
-            : ((PgConverter<GetChars>)converter).Read(reader);
-        reader.EndRead();
-
+        var result = context.TypeInfo.ReadFieldValue<GetChars>(reader, context.Binding);
         reader.EndCharsRead();
         return result.Read;
     }
@@ -1561,47 +1552,31 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override Task<T> GetFieldValueAsync<T>(int ordinal, CancellationToken cancellationToken)
     {
         // As the row is buffered we know the column is too - no I/O will take place
-        if (_isRowBuffered)
-            return Task.FromResult(GetFieldValueCore<T>(ordinal));
+        if (!_isRowBuffered)
+            return Core(ordinal, cancellationToken);
 
-        // The only statically mapped converter, it always exists.
-        if (typeof(T) == typeof(Stream))
-            return GetStream(ordinal, cancellationToken);
-
-        return Core(ordinal, cancellationToken).AsTask();
-
-        async ValueTask<T> Core(int ordinal, CancellationToken cancellationToken)
+        try
         {
-            ThrowIfNotInResult();
-            var field = GetInfo(ordinal, typeof(T), out var converter, out var bufferRequirement, out var asObject);
-
-            using var registration = Connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
-            if (await SeekToColumnAsync(ordinal, field).ConfigureAwait(false) is -1)
-                return DbNullValueOrThrow<T>(ordinal);
-
-            if (typeof(T) == typeof(TextReader))
-                PgReader.ThrowIfStreamActive();
-
-            Debug.Assert(asObject || converter is PgConverter<T>);
-            await PgReader.StartReadAsync(bufferRequirement, cancellationToken).ConfigureAwait(false);
-            var result = asObject
-                ? (T)await converter.ReadAsObjectAsync(PgReader, cancellationToken).ConfigureAwait(false)
-                : await converter.UnsafeDowncast<T>().ReadAsync(PgReader, cancellationToken).ConfigureAwait(false);
-            await PgReader.EndReadAsync().ConfigureAwait(false);
-            return result;
+            return Task.FromResult(GetFieldValueCore<T>(ordinal));
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<T>(ex);
         }
 
-        async Task<T> GetStream(int ordinal, CancellationToken cancellationToken)
+        async Task<T> Core(int ordinal, CancellationToken cancellationToken)
         {
+            ThrowIfNotInResult();
+
+            var context = GetConversionContext(ordinal, type: typeof(T) == typeof(object) ? null : typeof(T));
+
             using var registration = Connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
 
-            var field = GetDefaultInfo(ordinal, out _, out _);
-            PgReader.ThrowIfStreamActive();
-
-            if (await SeekToColumnAsync(ordinal, field).ConfigureAwait(false) is -1)
+            var reader = PgReader;
+            if (await SeekToColumnAsync(ordinal, context.Binding.DataFormat).ConfigureAwait(false) is DbNullSentinel)
                 return DbNullValueOrThrow<T>(ordinal);
 
-            return (T)(object)PgReader.GetStream(canSeek: !_isSequential);
+            return await context.TypeInfo.ReadFieldValueAsync<T>(reader, context.Binding, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1616,38 +1591,12 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     T GetFieldValueCore<T>(int ordinal)
     {
         ThrowIfNotInResult();
+        var context = GetConversionContext(ordinal, type: typeof(T) == typeof(object) ? null : typeof(T));
 
-        // The only statically mapped converter, it always exists.
-        if (typeof(T) == typeof(Stream))
-            return GetStream(ordinal);
-
-        var field = GetInfo(ordinal, typeof(T), out var converter, out var bufferRequirement, out var asObject);
-
-        if (typeof(T) == typeof(TextReader))
-            PgReader.ThrowIfStreamActive();
-
-        if (SeekToColumn(ordinal, field) is -1)
+        if (SeekToColumn(ordinal, context.Binding.DataFormat) is DbNullSentinel)
             return DbNullValueOrThrow<T>(ordinal);
 
-        Debug.Assert(asObject || converter is PgConverter<T>);
-        PgReader.StartRead(bufferRequirement);
-        var result = asObject
-            ? (T)converter.ReadAsObject(PgReader)
-            : converter.UnsafeDowncast<T>().Read(PgReader);
-        PgReader.EndRead();
-        return result;
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        T GetStream(int ordinal)
-        {
-            var field = GetDefaultInfo(ordinal, out _, out _);
-            PgReader.ThrowIfStreamActive();
-
-            if (SeekToColumn(ordinal, field) is -1)
-                return DbNullValueOrThrow<T>(ordinal);
-
-            return (T)(object)PgReader.GetStream(canSeek: !_isSequential);
-        }
+        return context.TypeInfo.ReadFieldValue<T>(PgReader, context.Binding);
     }
 
     #endregion
@@ -1659,19 +1608,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// </summary>
     /// <param name="ordinal">The zero-based column ordinal.</param>
     /// <returns>The value of the specified column.</returns>
-    public override object GetValue(int ordinal)
-    {
-        ThrowIfNotInResult();
-        var field = GetDefaultInfo(ordinal, out var converter, out var bufferRequirement);
-        if (SeekToColumn(ordinal, field) is -1)
-            return DBNull.Value;
-
-        PgReader.StartRead(bufferRequirement);
-        var result = converter.ReadAsObject(PgReader);
-        PgReader.EndRead();
-
-        return result;
-    }
+    public override object GetValue(int ordinal) => GetFieldValueCore<object>(ordinal);
 
     /// <summary>
     /// Gets the value of the specified column as an instance of <see cref="object"/>.
@@ -1692,7 +1629,8 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override bool IsDBNull(int ordinal)
     {
         ThrowIfNotInResult();
-        return SeekToColumn(ordinal, RowDescription[ordinal].DataFormat, resumableOp: true) is -1;
+        var field = RowDescription[ordinal];
+        return SeekToColumn(ordinal, field.DataFormat, resumableOp: true) is DbNullSentinel;
     }
 
     /// <summary>
@@ -1714,8 +1652,9 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         async Task<bool> Core(int ordinal, CancellationToken cancellationToken)
         {
             ThrowIfNotInResult();
+            var field = RowDescription[ordinal];
             using var registration = Connector.StartNestedCancellableOperation(cancellationToken, attemptPgCancellation: false);
-            return await SeekToColumnAsync(ordinal, RowDescription[ordinal].DataFormat, resumableOp: true).ConfigureAwait(false) is -1;
+            return await SeekToColumnAsync(ordinal, field.DataFormat, resumableOp: true).ConfigureAwait(false) is DbNullSentinel;
         }
     }
 
@@ -1786,7 +1725,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// </summary>
     /// <returns></returns>
     public ReadOnlyCollection<NpgsqlDbColumn> GetColumnSchema()
-        => GetColumnSchema(async: false).GetAwaiter().GetResult();
+        => GetColumnSchema<NpgsqlDbColumn>(async: false).GetAwaiter().GetResult();
 
     ReadOnlyCollection<DbColumn> IDbColumnSchemaGenerator.GetColumnSchema()
     {
@@ -1803,14 +1742,14 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// Asynchronously returns schema information for the columns in the current resultset.
     /// </summary>
     /// <returns></returns>
-    public new Task<ReadOnlyCollection<NpgsqlDbColumn>> GetColumnSchemaAsync(CancellationToken cancellationToken = default)
-        => GetColumnSchema(async: true, cancellationToken);
+    public override Task<ReadOnlyCollection<DbColumn>> GetColumnSchemaAsync(CancellationToken cancellationToken = default)
+        => GetColumnSchema<DbColumn>(async: true, cancellationToken);
 
-    Task<ReadOnlyCollection<NpgsqlDbColumn>> GetColumnSchema(bool async, CancellationToken cancellationToken = default)
+    Task<ReadOnlyCollection<T>> GetColumnSchema<T>(bool async, CancellationToken cancellationToken = default) where T : DbColumn
         => RowDescription == null || ColumnCount == 0
-            ? Task.FromResult(new List<NpgsqlDbColumn>().AsReadOnly())
+            ? Task.FromResult(new List<T>().AsReadOnly())
             : new DbColumnSchemaGenerator(_connection!, RowDescription, _behavior.HasFlag(CommandBehavior.KeyInfo))
-                .GetColumnSchema(async, cancellationToken);
+                .GetColumnSchema<T>(async, cancellationToken);
 
     #endregion
 
@@ -1868,13 +1807,13 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         table.Columns.Add("ProviderSpecificDataType", typeof(Type));
         table.Columns.Add("DataTypeName", typeof(string));
 
-        foreach (var column in await GetColumnSchema(async, cancellationToken).ConfigureAwait(false))
+        foreach (var column in await GetColumnSchema<NpgsqlDbColumn>(async, cancellationToken).ConfigureAwait(false))
         {
             var row = table.NewRow();
 
             row["ColumnName"] = column.ColumnName;
             row["ColumnOrdinal"] = column.ColumnOrdinal ?? -1;
-            row["ColumnSize"] = column.ColumnSize ?? -1;
+            row["ColumnSize"] = column.ColumnSize ?? DbNullSentinel;
             row["NumericPrecision"] = column.NumericPrecision ?? 0;
             row["NumericScale"] = column.NumericScale ?? 0;
             row["IsUnique"] = column.IsUnique == true;
@@ -1907,8 +1846,8 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     #region Seeking
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    int SeekToColumn(int ordinal, DataFormat dataFormat, bool resumableOp = false)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    int SeekToColumn(int ordinal, DataFormat fieldFormat, bool resumableOp = false)
     {
         Debug.Assert(_isRowBuffered || _isSequential);
         var reader = PgReader;
@@ -1919,6 +1858,9 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
         // * If it did get initialized as resumable we only allow rereading when either of the following is true:
         //  - The op is a resumable one again
         //  - The op isn't resumable but the field is still entirely unconsumed
+        // Note: this relies on resumable reads (e.g. GetChars) always advancing ReadPosition,
+        // even when data could be serviced from the buffer, so that FieldAtStart correctly
+        // reflects whether the column has been read.
         if (_isSequential && (column > ordinal || (column == ordinal && (!reader.Resumable || (!resumableOp && !reader.FieldAtStart)))))
             ThrowInvalidSequentialSeek(column, ordinal);
 
@@ -1927,7 +1869,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
         reader.Commit();
         var columnLength = BufferSeekToColumn(column, ordinal, !_isRowBuffered);
-        reader.Init(columnLength, dataFormat, resumableOp);
+        reader.Init(fieldFormat, columnLength, resumableOp);
         return columnLength;
 
         static void ThrowInvalidSequentialSeek(int column, int ordinal)
@@ -1936,28 +1878,27 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                 $"you may only read from column ordinal '{column}' or greater.");
     }
 
-    ValueTask<int> SeekToColumnAsync(int ordinal, DataFormat dataFormat, bool resumableOp = false)
+    ValueTask<int> SeekToColumnAsync(int ordinal, DataFormat fieldFormat, bool resumableOp = false)
     {
         // When the row is buffered or we're rereading previous data no IO will be done.
         if (_isRowBuffered || _column >= ordinal)
-            return new(SeekToColumn(ordinal, dataFormat, resumableOp));
+            return new(SeekToColumn(ordinal, fieldFormat, resumableOp));
 
-        return Core(ordinal, dataFormat, resumableOp);
+        return Core(ordinal, fieldFormat, resumableOp);
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        async ValueTask<int> Core(int ordinal, DataFormat dataFormat, bool resumableOp)
+        async ValueTask<int> Core(int ordinal, DataFormat fieldFormat, bool resumableOp)
         {
             Debug.Assert(!_isRowBuffered && _column < ordinal);
 
             var reader = PgReader;
             await reader.CommitAsync().ConfigureAwait(false);
             var columnLength = await BufferSeekToColumnAsync(_column, ordinal, !_isRowBuffered).ConfigureAwait(false);
-            reader.Init(columnLength, dataFormat, resumableOp);
+            reader.Init(fieldFormat, columnLength, resumableOp);
             return columnLength;
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     int BufferSeekToColumn(int column, int ordinal, bool allowIO)
     {
         Debug.Assert(column < ordinal || !allowIO);
@@ -1979,7 +1920,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
             if (allowIO)
                 buffer.Ensure(sizeof(int));
             columnLength = buffer.ReadInt32();
-            Debug.Assert(columnLength >= -1);
+            Debug.Assert(columnLength is DbNullSentinel or >= 0);
         } while (++_column < ordinal);
 
         return columnLength;
@@ -1993,7 +1934,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
             (buffer.ReadPosition, var columnLength) = columns.Count is 0
                 ? (_columnsStartPos, 0)
-                : columns[Math.Min(columns.Count -1, ordinal)];
+                : columns[Math.Min(columns.Count - 1, ordinal)];
 
             while (columns.Count <= ordinal)
             {
@@ -2024,7 +1965,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
 
                 await buffer.EnsureAsync(sizeof(int)).ConfigureAwait(false);
                 columnLength = buffer.ReadInt32();
-                Debug.Assert(columnLength >= -1);
+                Debug.Assert(columnLength is DbNullSentinel or >= 0);
             } while (++_column < ordinal);
 
             return columnLength;
@@ -2061,7 +2002,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
                 await buffer.Ensure(4, async).ConfigureAwait(false);
                 var columnLength = buffer.ReadInt32();
                 _column++;
-                Debug.Assert(columnLength >= -1);
+                Debug.Assert(columnLength >= DbNullSentinel);
                 if (columnLength > 0)
                     await buffer.Skip(async, columnLength).ConfigureAwait(false);
             }
@@ -2095,50 +2036,35 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    DataFormat GetInfo(int ordinal, Type type, out PgConverter converter, out Size bufferRequirement, out bool asObject)
+    ReadConversionContext GetConversionContext(int ordinal, Type? type)
     {
-        if ((uint)ordinal > (uint)ColumnCount)
-            ThrowHelper.ThrowIndexOutOfRangeException("Ordinal must be between 0 and " + (ColumnCount - 1));
-
-        ref var info = ref ColumnInfoCache![ordinal];
-
-        Debug.Assert(info.ConverterInfo.IsDefault || ReferenceEquals(Connector.SerializerOptions, info.ConverterInfo.TypeInfo.Options), "Cache is bleeding over");
-
-        if (info.ConverterInfo.TypeToConvert == type)
+        ReadConversionContext context;
+        if (type is not null)
         {
-            converter = info.ConverterInfo.Converter;
-            bufferRequirement = info.ConverterInfo.BufferRequirement;
-            asObject = info.AsObject;
-            return info.DataFormat;
+            // Do the same check as the RowDescription indexer before we access the cache.
+            if ((uint)ordinal >= (uint)ColumnCount)
+                ThrowHelper.ThrowIndexOutOfRangeException("Ordinal is out of range, value must be between 0 and {0} (exclusive).", ColumnCount);
+
+            ref var contextRef = ref ConversionContextCache![ordinal];
+
+            Debug.Assert(contextRef.IsDefault || ReferenceEquals(Connector.SerializerOptions, contextRef.TypeInfo.Options), "Cache is bleeding over");
+
+            if (contextRef.TypeInfo is not { } typeInfo || !typeInfo.CanReadTo(type))
+                RowDescription!.GetConversionContext(ordinal, type, ref contextRef);
+
+            context = contextRef;
+        }
+        else
+        {
+            context = RowDescription![ordinal].ObjectConversionContext;
         }
 
-        return Slow(ref info, out converter, out bufferRequirement, out asObject);
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        DataFormat Slow(ref ColumnInfo info, out PgConverter converter, out Size bufferRequirement, out bool asObject)
-        {
-            var field = RowDescription![ordinal];
-            field.GetInfo(type, ref info);
-            converter = info.ConverterInfo.Converter;
-            bufferRequirement = info.ConverterInfo.BufferRequirement;
-            asObject = info.AsObject;
-            return field.DataFormat;
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    DataFormat GetDefaultInfo(int ordinal, out PgConverter converter, out Size bufferRequirement)
-    {
-        var field = RowDescription![ordinal];
-
-        converter = field.ObjectInfo.Converter;
-        bufferRequirement = field.ObjectInfo.BufferRequirement;
-        return field.DataFormat;
+        return context;
     }
 
     /// <summary>
     /// Checks that we have a RowDescription, but not necessary an actual resultset
-    /// (for operations which work in SchemaOnly mode.
+    /// (for operations which work in SchemaOnly mode).
     /// </summary>
     FieldDescription GetField(int ordinal)
     {
@@ -2156,6 +2082,7 @@ public sealed class NpgsqlDataReader : DbDataReader, IDbColumnSchemaGenerator
             ThrowInvalidState(state);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     [MemberNotNull(nameof(RowDescription))]
     void ThrowIfNotInResult()
     {

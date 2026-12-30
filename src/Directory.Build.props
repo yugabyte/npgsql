@@ -1,7 +1,8 @@
-﻿<Project>
+<Project>
   <Import Project="../Directory.Build.props" />
 
   <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

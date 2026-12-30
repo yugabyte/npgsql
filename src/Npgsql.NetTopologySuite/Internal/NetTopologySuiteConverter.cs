@@ -4,9 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.IO;
-using Npgsql.Internal;
+using YBNpgsql.Internal;
 
-namespace Npgsql.NetTopologySuite.Internal;
+namespace YBNpgsql.NetTopologySuite.Internal;
 
 sealed class NetTopologySuiteConverter<T> : PgStreamingConverter<T>
     where T : Geometry
@@ -24,7 +24,7 @@ sealed class NetTopologySuiteConverter<T> : PgStreamingConverter<T>
     public override ValueTask<T> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
         => new(Read(reader));
 
-    public override Size GetSize(SizeContext context, T value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, T value, ref object? writeState)
     {
         var lengthStream = new LengthStream();
         lengthStream.SetLength(0);

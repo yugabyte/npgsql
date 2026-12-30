@@ -1,24 +1,24 @@
-﻿using System;
+using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
-using Npgsql.Internal;
+using YBNpgsql.Internal;
 using JsonSerializer = Newtonsoft.Json.JsonSerializer;
 
-namespace Npgsql.Json.NET.Internal;
+namespace YBNpgsql.Json.NET.Internal;
 
-sealed class JsonNetJsonConverter<T>(bool jsonb, Encoding textEncoding, JsonSerializerSettings settings) : PgStreamingConverter<T?>
+sealed class JsonNetJsonConverter<T>(bool jsonb, JsonSerializerSettings settings) : PgStreamingConverter<T?>
 {
     public override T? Read(PgReader reader)
-        => (T?)JsonNetJsonConverter.Read(async: false, jsonb, reader, typeof(T), settings, textEncoding, CancellationToken.None).GetAwaiter().GetResult();
+        => (T?)JsonNetJsonConverter.Read(async: false, jsonb, reader, typeof(T), settings, reader.ConversionContext.TextEncoding, CancellationToken.None).GetAwaiter().GetResult();
     public override async ValueTask<T?> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
-        => (T?)await JsonNetJsonConverter.Read(async: true, jsonb, reader, typeof(T), settings, textEncoding, cancellationToken).ConfigureAwait(false);
+        => (T?)await JsonNetJsonConverter.Read(async: true, jsonb, reader, typeof(T), settings, reader.ConversionContext.TextEncoding, cancellationToken).ConfigureAwait(false);
 
-    public override Size GetSize(SizeContext context, T? value, ref object? writeState)
-        => JsonNetJsonConverter.GetSize(jsonb, context, typeof(T), settings, textEncoding, value, ref writeState);
+    protected override Size BindValue(in BindContext context, T? value, ref object? writeState)
+        => JsonNetJsonConverter.BindValue(jsonb, context, typeof(T), settings, context.ConversionContext.TextEncoding, value, ref writeState);
 
     public override void Write(PgWriter writer, T? value)
         => JsonNetJsonConverter.Write(jsonb, async: false, writer, CancellationToken.None).GetAwaiter().GetResult();
@@ -51,7 +51,7 @@ static class JsonNetJsonConverter
         using var stream = reader.GetStream();
         var mem = new MemoryStream();
         if (async)
-            await stream.CopyToAsync(mem, Math.Min((int)mem.Length, 81920), cancellationToken).ConfigureAwait(false);
+            await stream.CopyToAsync(mem, Math.Min((int)stream.Length, 81920), cancellationToken).ConfigureAwait(false);
         else
             stream.CopyTo(mem);
         mem.Position = 0;
@@ -60,7 +60,7 @@ static class JsonNetJsonConverter
         return jsonSerializer.Deserialize(textReader, type);
     }
 
-    public static Size GetSize(bool jsonb, SizeContext context, Type type, JsonSerializerSettings settings, Encoding encoding, object? value, ref object? writeState)
+    public static Size BindValue(bool jsonb, in BindContext context, Type type, JsonSerializerSettings settings, Encoding encoding, object? value, ref object? writeState)
     {
         var jsonSerializer = JsonSerializer.CreateDefault(settings);
         var sb = new StringBuilder(256);

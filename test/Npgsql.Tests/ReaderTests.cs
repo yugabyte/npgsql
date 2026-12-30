@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Buffers.Binary;
 using System.Collections;
 using System.Data;
@@ -8,23 +8,22 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.BackendMessages;
-using Npgsql.Internal;
-using Npgsql.Internal.Postgres;
-using Npgsql.PostgresTypes;
-using Npgsql.Tests.Support;
-using Npgsql.Util;
-using NpgsqlTypes;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.PostgresTypes;
+using YBNpgsql.Tests.Support;
+using YBNpgsql.Util;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using NUnit.Framework.Constraints;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
-[TestFixture(MultiplexingMode.NonMultiplexing, CommandBehavior.Default)]
-[TestFixture(MultiplexingMode.Multiplexing, CommandBehavior.Default)]
-[TestFixture(MultiplexingMode.NonMultiplexing, CommandBehavior.SequentialAccess)]
-[TestFixture(MultiplexingMode.Multiplexing, CommandBehavior.SequentialAccess)]
-public class ReaderTests : MultiplexingTestBase
+[TestFixture(CommandBehavior.Default)]
+[TestFixture(CommandBehavior.SequentialAccess)]
+public class ReaderTests : TestBase
 {
     static uint Int4Oid => PostgresMinimalDatabaseInfo.DefaultTypeCatalog.GetOid(DataTypeNames.Int4).Value;
     static uint ByteaOid => PostgresMinimalDatabaseInfo.DefaultTypeCatalog.GetOid(DataTypeNames.Bytea).Value;
@@ -237,7 +236,7 @@ UPDATE {table} SET name='b' WHERE name='doesnt_exist';";
         using var dr = await command.ExecuteReaderAsync(Behavior);
         dr.Read();
         var result = dr.GetString(0);
-        Assert.AreEqual(text, result);
+        Assert.That(result, Is.EqualTo(text));
     }
 
     [Test]
@@ -263,7 +262,7 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
         using var dr = await command.ExecuteReaderAsync(Behavior);
         dr.Read();
         var result = dr.GetString(0);
-        Assert.AreEqual(test, result);
+        Assert.That(result, Is.EqualTo(test));
     }
 
     [Test]
@@ -304,7 +303,7 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
     {
         await using var conn = await OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand(@"SELECT 1::INT4 AS some_column", conn);
-        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior | CommandBehavior.SchemaOnly);
         reader.Read();
         Assert.That(reader.GetFieldType(0), Is.SameAs(typeof(int)));
     }
@@ -312,9 +311,6 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
     [Test]
     public async Task GetPostgresType()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: Fails");
-
         using var conn = await OpenConnectionAsync();
         PostgresType intType;
         using (var cmd = new NpgsqlCommand(@"SELECT 1::INTEGER AS some_column", conn))
@@ -386,7 +382,6 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
         await using var conn = await dataSource.OpenConnectionAsync();
         var typeName = await GetTempTypeName(conn);
         await conn.ExecuteNonQueryAsync($"CREATE TYPE {typeName} AS ENUM ('one')");
-        await Task.Yield(); // TODO: fix multiplexing deadlock bug
         conn.ReloadTypes();
         await using var cmd = new NpgsqlCommand($"SELECT 'one'::{typeName}", conn);
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
@@ -401,7 +396,6 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
         await using var conn = await dataSource.OpenConnectionAsync();
         var typeName = await GetTempTypeName(conn);
         await conn.ExecuteNonQueryAsync($"CREATE DOMAIN {typeName} AS VARCHAR(10)");
-        await Task.Yield(); // TODO: fix multiplexing deadlock bug
         conn.ReloadTypes();
         await using var cmd = new NpgsqlCommand($"SELECT 'one'::{typeName}", conn);
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
@@ -496,7 +490,7 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
         param.Direction = ParameterDirection.Output;
         command.Parameters.Add(param);
         using var dr = await command.ExecuteReaderAsync(Behavior);
-        Assert.IsFalse(dr.NextResult());
+        Assert.That(dr.NextResult(), Is.False);
     }
 
     [Test]
@@ -535,7 +529,7 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
     [Test]
     public async Task Reader_dispose_state_does_not_leak()
     {
-        if (IsMultiplexing || Behavior != CommandBehavior.Default)
+        if (Behavior != CommandBehavior.Default)
             return;
 
         var startReaderClosedTcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -582,9 +576,6 @@ INSERT INTO {table} (name) VALUES ('Text with '' single quote');");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/400")]
     public async Task Exception_thrown_from_ExecuteReaderAsync([Values(PrepareOrNot.Prepared, PrepareOrNot.NotPrepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var function = await GetTempFunctionName(conn);
 
@@ -603,9 +594,6 @@ LANGUAGE 'plpgsql';
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/1032")]
     public async Task Exception_thrown_from_NextResult([Values(PrepareOrNot.Prepared, PrepareOrNot.NotPrepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var function = await GetTempFunctionName(conn);
 
@@ -623,9 +611,10 @@ LANGUAGE 'plpgsql';
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/967")]
-    public async Task NpgsqlException_references_BatchCommand_with_single_command()
+    public async Task NpgsqlException_references_BatchCommand_with_single_command([Values] bool includeFailedBatchedCommand)
     {
-        await using var conn = await OpenConnectionAsync();
+        await using var dataSource = CreateDataSource(x => x.IncludeFailedBatchedCommand = includeFailedBatchedCommand);
+        await using var conn = await dataSource.OpenConnectionAsync();
         var function = await GetTempFunctionName(conn);
 
         await conn.ExecuteNonQueryAsync($@"
@@ -637,20 +626,24 @@ LANGUAGE 'plpgsql'");
         var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT {function}()";
 
-        var exception = Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteReaderAsync(Behavior))!;
-        Assert.That(exception.BatchCommand, Is.SameAs(cmd.InternalBatchCommands[0]));
+        var exception = (await Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteReaderAsync(Behavior)))!;
+        if (includeFailedBatchedCommand)
+            Assert.That(exception.BatchCommand, Is.SameAs(cmd.InternalBatchCommands[0]));
+        else
+            Assert.That(exception.BatchCommand, Is.Null);
 
         // Make sure the command isn't recycled by the connection when it's disposed - this is important since internal command
         // resources are referenced by the exception above, which is very likely to escape the using statement of the command.
         cmd.Dispose();
         var cmd2 = conn.CreateCommand();
-        Assert.AreNotSame(cmd2, cmd);
+        Assert.That(cmd, Is.Not.SameAs(cmd2));
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/967")]
-    public async Task NpgsqlException_references_BatchCommand_with_multiple_commands()
+    public async Task NpgsqlException_references_BatchCommand_with_multiple_commands([Values] bool includeFailedBatchedCommand)
     {
-        await using var conn = await OpenConnectionAsync();
+        await using var dataSource = CreateDataSource(x => x.IncludeFailedBatchedCommand = includeFailedBatchedCommand);
+        await using var conn = await dataSource.OpenConnectionAsync();
         var function = await GetTempFunctionName(conn);
 
         await conn.ExecuteNonQueryAsync($@"
@@ -664,15 +657,18 @@ LANGUAGE 'plpgsql'");
 
         await using (var reader = await cmd.ExecuteReaderAsync(Behavior))
         {
-            var exception = Assert.ThrowsAsync<PostgresException>(() => reader.NextResultAsync())!;
-            Assert.That(exception.BatchCommand, Is.SameAs(cmd.InternalBatchCommands[1]));
+            var exception = (await Assert.ThrowsAsync<PostgresException>(() => reader.NextResultAsync()))!;
+            if (includeFailedBatchedCommand)
+                Assert.That(exception.BatchCommand, Is.SameAs(cmd.InternalBatchCommands[1]));
+            else
+                Assert.That(exception.BatchCommand, Is.Null);
         }
 
         // Make sure the command isn't recycled by the connection when it's disposed - this is important since internal command
         // resources are referenced by the exception above, which is very likely to escape the using statement of the command.
         cmd.Dispose();
         var cmd2 = conn.CreateCommand();
-        Assert.AreNotSame(cmd2, cmd);
+        Assert.That(cmd, Is.Not.SameAs(cmd2));
     }
 
     #region SchemaOnly
@@ -694,8 +690,8 @@ LANGUAGE 'plpgsql'");
 
         using var cmd = new NpgsqlCommand($"SELECT * FROM {table}", conn);
         using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly);
-        Assert.False(reader.NextResult());
-        Assert.False(reader.NextResult());
+        Assert.That(reader.NextResult(), Is.False);
+        Assert.That(reader.NextResult(), Is.False);
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4124")]
@@ -751,7 +747,13 @@ LANGUAGE 'plpgsql'");
         using var command = new NpgsqlCommand("SELECT 1", conn);
         using var dr = await command.ExecuteReaderAsync(Behavior);
         dr.Read();
-        Assert.That(() => dr[5], Throws.Exception.TypeOf<IndexOutOfRangeException>());
+
+        Assert.That(() => dr[1], AssertExpectedException());
+        Assert.That(() => dr.GetValue(2), AssertExpectedException());
+        Assert.That(() => dr.GetFieldValue<object>(3), AssertExpectedException());
+
+        static IResolveConstraint AssertExpectedException()
+            => Throws.Exception.TypeOf<IndexOutOfRangeException>().With.Message.StartsWith("Ordinal is out of range");
     }
 
     [Test, Description("Performs some operations while a reader is still open and checks for exceptions")]
@@ -759,8 +761,7 @@ LANGUAGE 'plpgsql'");
     {
         await using var conn = await OpenConnectionAsync();
         // We might get the connection, on which the second command was already prepared, so prepare wouldn't start the UserAction
-        if (!IsMultiplexing)
-            conn.UnprepareAll();
+        conn.UnprepareAll();
         using var cmd1 = new NpgsqlCommand("SELECT 1", conn);
         await using var reader1 = await cmd1.ExecuteReaderAsync(Behavior);
         Assert.That(() => conn.ExecuteNonQuery("SELECT 1"), Throws.Exception.TypeOf<NpgsqlOperationInProgressException>());
@@ -768,16 +769,12 @@ LANGUAGE 'plpgsql'");
 
         using var cmd2 = new NpgsqlCommand("SELECT 2", conn);
         Assert.That(() => cmd2.ExecuteReader(Behavior), Throws.Exception.TypeOf<NpgsqlOperationInProgressException>());
-        if (!IsMultiplexing)
-            Assert.That(() => cmd2.Prepare(), Throws.Exception.TypeOf<NpgsqlOperationInProgressException>());
+        Assert.That(() => cmd2.Prepare(), Throws.Exception.TypeOf<NpgsqlOperationInProgressException>());
     }
 
     [Test]
     public async Task Cleans_up_ok_with_dispose_calls([Values(PrepareOrNot.Prepared, PrepareOrNot.NotPrepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         using var command = new NpgsqlCommand("SELECT 1", conn);
         using var dr = await command.ExecuteReaderAsync(Behavior);
@@ -809,6 +806,7 @@ LANGUAGE 'plpgsql'");
             Assert.That(reader.GetFieldValue<object>(i), Is.EqualTo(DBNull.Value));
             Assert.That(reader.GetProviderSpecificValue(i), Is.EqualTo(DBNull.Value));
             Assert.That(() => reader.GetString(i), Throws.Exception.TypeOf<InvalidCastException>());
+            Assert.That(() => reader.GetStream(i), Throws.Exception.TypeOf<InvalidCastException>());
         }
     }
 
@@ -819,9 +817,6 @@ LANGUAGE 'plpgsql'");
     [IssueLink("https://github.com/npgsql/npgsql/issues/1898")]
     public async Task HasRows([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
 
@@ -879,7 +874,7 @@ LANGUAGE 'plpgsql'");
         var table = await CreateTempTable(conn, "name TEXT");
         using var command = new NpgsqlCommand($"DELETE FROM {table} WHERE name = 'unknown'", conn);
         using var reader = await command.ExecuteReaderAsync(Behavior);
-        Assert.IsFalse(reader.HasRows);
+        Assert.That(reader.HasRows, Is.False);
     }
 
     [Test]
@@ -888,9 +883,9 @@ LANGUAGE 'plpgsql'");
         using var conn = await OpenConnectionAsync();
         using var command = new NpgsqlCommand("SELECT CAST('1 hour' AS interval) AS dauer", conn);
         using var dr = await command.ExecuteReaderAsync(Behavior);
-        Assert.IsTrue(dr.HasRows);
-        Assert.IsTrue(dr.Read());
-        Assert.IsTrue(dr.HasRows);
+        Assert.That(dr.HasRows);
+        Assert.That(dr.Read());
+        Assert.That(dr.HasRows);
         var ts = dr.GetTimeSpan(0);
     }
 
@@ -946,7 +941,7 @@ LANGUAGE 'plpgsql'");
             //_ = rdr[5]; // uncomment lines for successful execution
             _ = rdr.IsDBNull(6);
             _ = rdr[6];
-            Assert.True(rdr.IsDBNull(6));
+            Assert.That(rdr.IsDBNull(6));
         }
     }
 
@@ -979,7 +974,7 @@ LANGUAGE 'plpgsql'");
                 .WriteCommandComplete()
                 .WriteReadyForQuery()
                 .FlushAsync();
-            Assert.AreEqual(expected, await task);
+            Assert.That(await task, Is.EqualTo(expected));
         }
     }
 
@@ -1096,10 +1091,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2913")]
     public async Task Bug2913_reading_previous_query_messages()
     {
-        // No point in testing for multiplexing, as every query may use another connection
-        if (IsMultiplexing)
-            return;
-
         var firstMrs = new ManualResetEventSlim(false);
         var secondMrs = new ManualResetEventSlim(false);
 
@@ -1134,7 +1125,7 @@ LANGUAGE plpgsql VOLATILE";
                 // After waiting, reader is free to reset prepared statements, which also increments StatementIndex
             };
 
-            Assert.ThrowsAsync<PostgresException>(firstReader.NextResultAsync);
+            await Assert.ThrowsAsync<PostgresException>(firstReader.NextResultAsync);
 
             secondMrs.Set();
         }
@@ -1292,8 +1283,8 @@ LANGUAGE plpgsql VOLATILE";
 
         reader.GetInt32(0);
 
-        Assert.Zero(reader.Connector.ReadBuffer.ReadBytesLeft);
-        Assert.NotZero(reader.Connector.ReadBuffer.ReadPosition);
+        Assert.That(reader.Connector.ReadBuffer.ReadBytesLeft, Is.Zero);
+        Assert.That(reader.Connector.ReadBuffer.ReadPosition, Is.Not.Zero);
 
         writeBuffer.WriteInt32(byteValue.Length);
         writeBuffer.WriteBytes(byteValue);
@@ -1305,7 +1296,7 @@ LANGUAGE plpgsql VOLATILE";
 
         await reader.GetFieldValueAsync<byte[]>(1);
 
-        Assert.DoesNotThrowAsync(reader.ReadAsync);
+        await Assert.DoesNotThrowAsync(reader.ReadAsync);
     }
 
     [Test] // #4377
@@ -1314,13 +1305,7 @@ LANGUAGE plpgsql VOLATILE";
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
-        await using var tx = IsMultiplexing ? await conn.BeginTransactionAsync() : null;
         var pgMock = await postmasterMock.WaitForServerConnection();
-
-        if (IsMultiplexing)
-            pgMock
-                .WriteEmptyQueryResponse()
-                .WriteReadyForQuery(TransactionStatus.InTransactionBlock);
 
         // Write responses for the query, but break the connection before sending CommandComplete/ReadyForQuery
         await pgMock
@@ -1339,7 +1324,7 @@ LANGUAGE plpgsql VOLATILE";
         if (async)
             Assert.Throws<NpgsqlException>(() => reader.Dispose());
         else
-            Assert.ThrowsAsync<NpgsqlException>(async () => await reader.DisposeAsync());
+            await Assert.ThrowsAsync<NpgsqlException>(async () => await reader.DisposeAsync());
     }
 
     [Test]
@@ -1351,7 +1336,7 @@ LANGUAGE plpgsql VOLATILE";
         cmd.CommandText = "SELECT 'abcdefgh', 'ijklmnop'";
 
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         Assert.That(reader.GetChar(0), Is.EqualTo('a'));
         if (Behavior == CommandBehavior.SequentialAccess)
             Assert.Throws<InvalidOperationException>(() => reader.GetChar(0));
@@ -1411,7 +1396,7 @@ LANGUAGE plpgsql VOLATILE";
     }
 
     [Test]
-    public async Task GetStream_second_time_throws([Values(true, false)] bool isAsync)
+    public async Task GetStream_second_time([Values(true, false)] bool isAsync)
     {
         var expected = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
         var streamGetter = BuildStreamGetter(isAsync);
@@ -1424,8 +1409,39 @@ LANGUAGE plpgsql VOLATILE";
 
         using var stream = await streamGetter(reader, 0);
 
-        Assert.That(async () => await streamGetter(reader, 0),
-            Throws.Exception.TypeOf<InvalidOperationException>());
+        if (IsSequential)
+        {
+            Assert.That(async () => await streamGetter(reader, 0),
+                Throws.Exception.TypeOf<InvalidOperationException>());
+        }
+        else
+        {
+            // Non-sequential: getting a second stream disposes the first and returns a fresh one.
+            using var stream2 = await streamGetter(reader, 0);
+            Assert.That(() => stream.Read(new byte[1]), Throws.TypeOf<ObjectDisposedException>());
+            var buf = new byte[8];
+            Assert.That(stream2.Read(buf), Is.EqualTo(8));
+            Assert.That(buf, Is.EqualTo(expected));
+        }
+    }
+
+    [Test]
+    public async Task GetBytes_before_getstream([Values(true, false)] bool isAsync)
+    {
+        var expected = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        var streamGetter = BuildStreamGetter(isAsync);
+
+        using var conn = await OpenConnectionAsync();
+        using var cmd = new NpgsqlCommand($"SELECT {EncodeByteaHex(expected)}::bytea", conn);
+        using var reader = await cmd.ExecuteReaderAsync(Behavior);
+
+        await reader.ReadAsync();
+
+        // GetBytes with null buffer won't consume column in any way
+        Assert.That(reader.GetBytes(0, 0, null, 0, 0), Is.EqualTo(expected.Length), "Bad column length");
+
+        using var stream = await streamGetter(reader, 0);
+        Assert.That(stream.Length, Is.EqualTo(expected.Length));
     }
 
     public static IEnumerable GetStreamCases()
@@ -1590,7 +1606,7 @@ LANGUAGE plpgsql VOLATILE";
         var buffer = new byte[4];
 
         await using var stream = reader.GetStream(0);
-        Assert.IsTrue(stream.CanSeek);
+        Assert.That(stream.CanSeek);
 
         var seekPosition = stream.Seek(-1, SeekOrigin.End);
         Assert.That(seekPosition, Is.EqualTo(stream.Length - 1));
@@ -1717,9 +1733,16 @@ LANGUAGE plpgsql VOLATILE";
         textReader.Read(actual, 0, 2);
         Assert.That(actual[0], Is.EqualTo(expected[0]));
         Assert.That(actual[1], Is.EqualTo(expected[1]));
-        Assert.That(async () => await textReaderGetter(reader, 0),
-            Throws.Exception.TypeOf<InvalidOperationException>(),
-            "Sequential text reader twice on same column");
+        if (IsSequential)
+        {
+            Assert.That(async () => await textReaderGetter(reader, 0),
+                Throws.Exception.TypeOf<InvalidOperationException>(),
+                "Sequential text reader twice on same column");
+        }
+        else
+        {
+            Assert.That(reader.GetChars(0, 0, actual, 4, 1), Is.EqualTo(1));
+        }
         textReader.Read(actual, 2, 1);
         Assert.That(actual[2], Is.EqualTo(expected[2]));
         textReader.Dispose();
@@ -1743,7 +1766,7 @@ LANGUAGE plpgsql VOLATILE";
         cmd.CommandText = "SELECT ''";
 
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
 
         using var textReader = reader.GetTextReader(0);
         Assert.That(textReader.Peek(), Is.EqualTo(-1));
@@ -1792,9 +1815,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test]
     public async Task Reader_is_reused()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: Fails");
-
         using var conn = await OpenConnectionAsync();
         NpgsqlDataReader reader1;
 
@@ -1852,30 +1872,249 @@ LANGUAGE plpgsql VOLATILE";
             Assert.That(() => reader.GetTextReader(0), Throws.Exception.TypeOf<InvalidOperationException>());
     }
 
+    [Test]
+    public async Task GetStream_is_isolated_from_GetChars()
+    {
+        if (IsSequential)
+            return;
+
+        const string str = "ABCDEFGHIJ";
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // GetChars on the column, then get a stream — stream should start from the beginning.
+        var charBuf = new char[5];
+        Assert.That(reader.GetChars(0, 0, charBuf, 0, 5), Is.EqualTo(5));
+        Assert.That(new string(charBuf), Is.EqualTo("ABCDE"));
+
+        await using var stream = reader.GetStream(0);
+        Assert.That(stream.CanSeek, Is.True);
+        Assert.That(stream.Length, Is.EqualTo(Encoding.UTF8.GetByteCount(str)));
+        Assert.That(stream.Position, Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task GetStream_survives_reread_of_same_column()
+    {
+        if (IsSequential)
+            return;
+
+        var expected = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT {EncodeByteaHex(expected)}::bytea", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // Get stream, read partially.
+        var stream1 = reader.GetStream(0);
+        var buf = new byte[3];
+        Assert.That(stream1.Read(buf), Is.EqualTo(3));
+        Assert.That(buf, Is.EqualTo(new byte[] { 1, 2, 3 }));
+
+        // Getting a second stream on same column disposes the first.
+        var stream2 = reader.GetStream(0);
+        Assert.That(() => stream1.Read(new byte[1]), Throws.TypeOf<ObjectDisposedException>());
+
+        // Second stream should provide the full data.
+        var buf2 = new byte[8];
+        Assert.That(stream2.Read(buf2), Is.EqualTo(8));
+        Assert.That(buf2, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task GetTextReader_and_GetChars_interleaved()
+    {
+        if (IsSequential)
+            return;
+
+        const string str = "ABCDEFGHIJKLMNOP";
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // Get a TextReader, read some chars.
+        var textReader = reader.GetTextReader(0);
+        var buf = new char[4];
+        Assert.That(textReader.Read(buf, 0, 4), Is.EqualTo(4));
+        Assert.That(new string(buf), Is.EqualTo("ABCD"));
+
+        // Now use GetChars to read from the start — should not affect the TextReader.
+        var charsBuf = new char[6];
+        Assert.That(reader.GetChars(0, 0, charsBuf, 0, 6), Is.EqualTo(6));
+        Assert.That(new string(charsBuf), Is.EqualTo("ABCDEF"));
+
+        // TextReader should still be at its original position.
+        Assert.That(textReader.Read(buf, 0, 4), Is.EqualTo(4));
+        Assert.That(new string(buf), Is.EqualTo("EFGH"));
+    }
+
+    [Test]
+    public async Task GetStream_and_GetChars_on_same_column()
+    {
+        if (IsSequential)
+            return;
+
+        const string str = "ABCDEFGHIJ";
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // Get a stream and read partially.
+        await using var stream = reader.GetStream(0);
+        var buf = new byte[4];
+        Assert.That(stream.Read(buf), Is.EqualTo(4));
+
+        // GetChars on the same column — stream should remain valid.
+        var charBuf = new char[5];
+        Assert.That(reader.GetChars(0, 0, charBuf, 0, 5), Is.EqualTo(5));
+        Assert.That(new string(charBuf), Is.EqualTo("ABCDE"));
+
+        // Stream should still be readable from where we left off.
+        Assert.That(stream.Read(buf), Is.EqualTo(4));
+
+        // GetChars at a different offset should also work.
+        Assert.That(reader.GetChars(0, 5, charBuf, 0, 5), Is.EqualTo(5));
+        Assert.That(new string(charBuf), Is.EqualTo("FGHIJ"));
+    }
+
+    [Test]
+    public async Task GetStream_seek_with_SubReadStream()
+    {
+        if (IsSequential)
+            return;
+
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand("SELECT 'abcdefgh'::bytea", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        await using var stream = reader.GetStream(0);
+        Assert.That(stream.CanSeek, Is.True);
+
+        // Read, seek back, read again — isolated from ReadPosition.
+        var buf = new byte[4];
+        Assert.That(stream.Read(buf), Is.EqualTo(4));
+
+        stream.Position = 0;
+        var buf2 = new byte[4];
+        Assert.That(stream.Read(buf2), Is.EqualTo(4));
+        Assert.That(buf2, Is.EqualTo(buf));
+
+        // Seek to end, confirm empty.
+        stream.Seek(0, SeekOrigin.End);
+        Assert.That(stream.Read(buf), Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task GetChars_after_unconsumed_GetStream()
+    {
+        if (IsSequential)
+            return;
+
+        const string str = "ABCDEFGHIJ";
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // Get a stream but don't read from it.
+        var stream = reader.GetStream(0);
+
+        // GetChars should work — SubReadStream is isolated.
+        var charBuf = new char[5];
+        Assert.That(reader.GetChars(0, 0, charBuf, 0, 5), Is.EqualTo(5));
+        Assert.That(new string(charBuf), Is.EqualTo("ABCDE"));
+
+        // Stream is still valid.
+        var buf = new byte[3];
+        Assert.That(stream.Read(buf), Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task Multiple_GetChars_calls_after_GetTextReader()
+    {
+        if (IsSequential)
+            return;
+
+        const string str = "ABCDEFGHIJ";
+        await using var conn = await OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        var textReader = reader.GetTextReader(0);
+        var buf = new char[2];
+        textReader.Read(buf, 0, 2);
+        Assert.That(new string(buf), Is.EqualTo("AB"));
+
+        // Multiple GetChars calls at different offsets should all work.
+        var charBuf = new char[3];
+        Assert.That(reader.GetChars(0, 0, charBuf, 0, 3), Is.EqualTo(3));
+        Assert.That(new string(charBuf), Is.EqualTo("ABC"));
+
+        Assert.That(reader.GetChars(0, 5, charBuf, 0, 3), Is.EqualTo(3));
+        Assert.That(new string(charBuf), Is.EqualTo("FGH"));
+
+        // TextReader should still work from where it was.
+        textReader.Read(buf, 0, 2);
+        Assert.That(new string(buf), Is.EqualTo("CD"));
+    }
+
+    [Test]
+    public async Task Sequential_GetChars_advances_field_position([Values] bool fitsInBuffer)
+    {
+        // Invariant: GetChars must always advance ReadPosition (even when data is fully buffered),
+        // so that FieldAtStart correctly reflects consumption. This ensures the sequential seek
+        // guard blocks non-resumable re-reads after GetChars has consumed data.
+        // This is important for behavioral consistency across columns. As an optimization
+        // that skips ReadPosition advancement (reading from a view over the buffer) would pass the sequential seek guard.
+        if (!IsSequential)
+            return;
+
+        await using var conn = await OpenConnectionAsync();
+        var bufferSize = conn.Settings.ReadBufferSize;
+        var str = new string('x', fitsInBuffer ? 10 : bufferSize * 2);
+
+        await using var cmd = new NpgsqlCommand($"SELECT '{str}'", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+        await reader.ReadAsync();
+
+        // GetChars consumes part of the column.
+        var charBuf = new char[5];
+        Assert.That(reader.GetChars(0, 0, charBuf, 0, 5), Is.EqualTo(5));
+
+        // A non-resumable read on the same column should throw — field is no longer at start.
+        Assert.That(() => reader.GetString(0), Throws.Exception.TypeOf<InvalidOperationException>());
+    }
+
     #endregion GetChars / GetTextReader
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/5450")]
     public async Task EndRead_StreamActive([Values]bool async)
     {
-        if (IsMultiplexing)
-            return;
-
         const int columnLength = 1;
 
         await using var conn = await OpenConnectionAsync();
         var buffer = conn.Connector!.ReadBuffer;
-        buffer.FilledBytes += columnLength;
+        buffer.AddBytesToRead(columnLength);
         var reader = buffer.PgReader;
-        reader.Init(columnLength, DataFormat.Binary, resumable: false);
+        reader.Init(DataFormat.Binary, columnLength, resumable: false);
+        // The test exercises PgReader buffering/cleanup independently of the converter, but PgFieldBinding
+        // now carries the converter; pull any built-in via the data source's options as a stand-in (never invoked here).
+        var converter = conn.Connector.SerializerOptions.GetDefaultTypeInfo(typeof(int))!.MakeConcreteForField(default).GetConverter(DataFormat.Binary);
         if (async)
-            await reader.StartReadAsync(Size.Unknown, CancellationToken.None);
+            await reader.StartReadAsync(new(DataFormat.Binary, Size.Unknown, converter), CancellationToken.None);
         else
-            reader.StartRead(Size.Unknown);
+            reader.StartRead(new(DataFormat.Binary, Size.Unknown, converter));
 
         await using (var _ = reader.GetStream())
         {
             if (async)
-                Assert.DoesNotThrowAsync(async () => await reader.EndReadAsync());
+                await Assert.DoesNotThrowAsync(async () => await reader.EndReadAsync());
             else
                 Assert.DoesNotThrow(() => reader.EndRead());
         }
@@ -1917,14 +2156,32 @@ LANGUAGE plpgsql VOLATILE";
         Assert.That(connection.State, Is.EqualTo(ConnectionState.Closed));
     }
 
+    [Test, Description("Per-ordinal conversion cache must be invariant in advertised type vs requested read type — a chain-compatible cached entry from a prior typed read must not satisfy a query for a different type, the resolver chain has to be re-consulted.")]
+    public async Task ReaderCache_invariant_in_read_type()
+    {
+        var dataSourceBuilder = CreateDataSourceBuilder();
+        dataSourceBuilder.AddTypeInfoResolverFactory(new CustomStreamResolverFactory());
+        await using var dataSource = dataSourceBuilder.Build();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        await using var cmd = new NpgsqlCommand(@"SELECT '\x01'::bytea UNION ALL SELECT '\x02'::bytea", connection);
+        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
+
+        Assert.That(await reader.ReadAsync(), Is.True);
+        using var custom = reader.GetFieldValue<CustomStream>(0);
+        Assert.That(custom, Is.InstanceOf<CustomStream>());
+
+        Assert.That(await reader.ReadAsync(), Is.True);
+        using var general = reader.GetFieldValue<Stream>(0);
+        Assert.That(general, Is.Not.InstanceOf<CustomStream>(),
+            "Reader cache aliased the CustomStream-specific info onto a Stream query — the resolver chain must be re-consulted on type change.");
+    }
+
     #region Cancellation
 
     [Test, Description("Cancels ReadAsync via the NpgsqlCommand.Cancel, with successful PG cancellation")]
     public async Task ReadAsync_cancel_command_soft()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -1942,7 +2199,7 @@ LANGUAGE plpgsql VOLATILE";
         await using (var reader = await cmd.ExecuteReaderAsync(Behavior))
         {
             // Successfully read the first row
-            Assert.True(await reader.ReadAsync());
+            Assert.That(await reader.ReadAsync());
             Assert.That(reader.GetInt32(0), Is.EqualTo(1));
 
             // Attempt to read the second row - simulate blocking and cancellation
@@ -1957,7 +2214,7 @@ LANGUAGE plpgsql VOLATILE";
                 .WriteReadyForQuery()
                 .FlushAsync();
 
-            var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+            var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
             Assert.That(exception.InnerException,
                 Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.QueryCanceled));
 
@@ -1971,9 +2228,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels ReadAsync via the cancellation token, with successful PG cancellation")]
     public async Task ReadAsync_cancel_soft()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -1991,7 +2245,7 @@ LANGUAGE plpgsql VOLATILE";
         await using (var reader = await cmd.ExecuteReaderAsync(Behavior))
         {
             // Successfully read the first row
-            Assert.True(await reader.ReadAsync());
+            Assert.That(await reader.ReadAsync());
             Assert.That(reader.GetInt32(0), Is.EqualTo(1));
 
             // Attempt to read the second row - simulate blocking and cancellation
@@ -2007,7 +2261,7 @@ LANGUAGE plpgsql VOLATILE";
                 .WriteReadyForQuery()
                 .FlushAsync();
 
-            var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+            var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
             Assert.That(exception.InnerException,
                 Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.QueryCanceled));
             Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
@@ -2022,9 +2276,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels NextResultAsync via the cancellation token, with successful PG cancellation")]
     public async Task NextResult_cancel_soft()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -2043,7 +2294,7 @@ LANGUAGE plpgsql VOLATILE";
         await using (var reader = await cmd.ExecuteReaderAsync(Behavior))
         {
             // Successfully read the first resultset
-            Assert.True(await reader.ReadAsync());
+            Assert.That(await reader.ReadAsync());
             Assert.That(reader.GetInt32(0), Is.EqualTo(1));
 
             // Attempt to advance to the second resultset - simulate blocking and cancellation
@@ -2059,7 +2310,7 @@ LANGUAGE plpgsql VOLATILE";
                 .WriteReadyForQuery()
                 .FlushAsync();
 
-            var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+            var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
             Assert.That(exception.InnerException,
                 Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.QueryCanceled));
             Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
@@ -2074,9 +2325,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels ReadAsync via the cancellation token, with unsuccessful PG cancellation (socket break)")]
     public async Task ReadAsync_cancel_hard([Values(true, false)] bool passCancelledToken)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -2094,7 +2342,7 @@ LANGUAGE plpgsql VOLATILE";
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
 
         // Successfully read the first row
-        Assert.True(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         Assert.That(reader.GetInt32(0), Is.EqualTo(1));
 
         // Attempt to read the second row - simulate blocking and cancellation
@@ -2108,7 +2356,7 @@ LANGUAGE plpgsql VOLATILE";
         Assert.That(processId, Is.EqualTo(conn.ProcessID));
 
         // Send no response from server, wait for the cancellation attempt to time out
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
 
@@ -2118,9 +2366,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels NextResultAsync via the cancellation token, with unsuccessful PG cancellation (socket break)")]
     public async Task NextResultAsync_cancel_hard([Values(true, false)] bool passCancelledToken)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -2139,7 +2384,7 @@ LANGUAGE plpgsql VOLATILE";
         await using var reader = await cmd.ExecuteReaderAsync(Behavior);
 
         // Successfully read the first resultset
-        Assert.True(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         Assert.That(reader.GetInt32(0), Is.EqualTo(1));
 
         // Attempt to read the second row - simulate blocking and cancellation
@@ -2153,7 +2398,7 @@ LANGUAGE plpgsql VOLATILE";
         Assert.That(processId, Is.EqualTo(conn.ProcessID));
 
         // Send no response from server, wait for the cancellation attempt to time out
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.TypeOf<TimeoutException>());
         Assert.That(exception.CancellationToken, Is.EqualTo(cancellationSource.Token));
 
@@ -2163,9 +2408,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels sequential ReadAsGetFieldValueAsync")]
     public async Task GetFieldValueAsync_sequential_cancel([Values(true, false)] bool passCancelledToken)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         if (!IsSequential)
             return;
 
@@ -2192,7 +2434,7 @@ LANGUAGE plpgsql VOLATILE";
         var task = reader.GetFieldValueAsync<byte[]>(0, cts.Token);
         cts.Cancel();
 
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.Null);
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
@@ -2201,9 +2443,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Cancels sequential ReadAsGetFieldValueAsync")]
     public async Task IsDBNullAsync_sequential_cancel([Values(true, false)] bool passCancelledToken)
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         if (!IsSequential)
             return;
 
@@ -2230,28 +2469,10 @@ LANGUAGE plpgsql VOLATILE";
         var task = reader.IsDBNullAsync(1, cts.Token);
         cts.Cancel();
 
-        var exception = Assert.ThrowsAsync<OperationCanceledException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<OperationCanceledException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.Null);
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
-    }
-
-    [Test, Description("Cancellation does not work with the multiplexing")]
-    public async Task Cancel_multiplexing_disabled()
-    {
-        if (!IsMultiplexing)
-            return;
-
-        await using var dataSource = CreateDataSource();
-        await using var conn = await dataSource.OpenConnectionAsync();
-        await using var cmd = new NpgsqlCommand("SELECT generate_series(1, 100); SELECT generate_series(1, 100)", conn);
-        await using var reader = await cmd.ExecuteReaderAsync(Behavior);
-        var cancelledToken = new CancellationToken(canceled: true);
-        Assert.IsTrue(await reader.ReadAsync());
-        while (await reader.ReadAsync(cancelledToken)) { }
-        Assert.IsTrue(await reader.NextResultAsync(cancelledToken));
-        while (await reader.ReadAsync(cancelledToken)) { }
-        Assert.IsFalse(conn.Connector!.UserCancellationRequested);
     }
 
     #endregion Cancellation
@@ -2261,9 +2482,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Timeouts sequential ReadAsGetFieldValueAsync")]
     public async Task GetFieldValueAsync_sequential_timeout()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         if (!IsSequential)
             return;
 
@@ -2292,7 +2510,7 @@ LANGUAGE plpgsql VOLATILE";
 
         var task = reader.GetFieldValueAsync<byte[]>(0);
 
-        var exception = Assert.ThrowsAsync<NpgsqlException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.TypeOf<TimeoutException>());
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
@@ -2301,9 +2519,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, Description("Timeouts sequential IsDBNullAsync")]
     public async Task IsDBNullAsync_sequential_timeout()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         if (!IsSequential)
             return;
 
@@ -2332,7 +2547,7 @@ LANGUAGE plpgsql VOLATILE";
 
         var task = reader.GetFieldValueAsync<byte[]>(0);
 
-        var exception = Assert.ThrowsAsync<NpgsqlException>(async () => await task)!;
+        var exception = (await Assert.ThrowsAsync<NpgsqlException>(async () => await task))!;
         Assert.That(exception.InnerException, Is.TypeOf<TimeoutException>());
 
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
@@ -2341,9 +2556,6 @@ LANGUAGE plpgsql VOLATILE";
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3446")]
     public async Task Bug3446()
     {
-        if (IsMultiplexing)
-            return; // Multiplexing, cancellation
-
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
         await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -2371,6 +2583,41 @@ LANGUAGE plpgsql VOLATILE";
         Assert.That(conn.Connector!.State, Is.EqualTo(ConnectorState.Ready));
     }
 
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6160")]
+    [Description("Consuming result set shouldn't go infinite in case connection is broken")]
+    public async Task Bug6160()
+    {
+        var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
+        {
+            // Set to -1 to trigger immediate connection break on timeout
+            CancellationTimeout = -1,
+            CommandTimeout = 1
+        };
+        await using var postmasterMock = PgPostmasterMock.Start(csb.ConnectionString);
+        await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
+        await using var conn = await dataSource.OpenConnectionAsync();
+
+        var pgMock = await postmasterMock.WaitForServerConnection();
+        await pgMock
+            .WriteParseComplete()
+            .WriteBindComplete()
+            .WriteRowDescription(new FieldDescription(Int4Oid))
+            .WriteDataRow(new byte[4])
+            .FlushAsync();
+
+        await using var cmd = new NpgsqlCommand("SELECT 1", conn);
+        await using (var reader = await cmd.ExecuteReaderAsync(Behavior | CommandBehavior.SingleRow))
+        {
+            await reader.ReadAsync();
+            // The second read will try to consume the whole resultset due to CommandBehavior.SingleRow
+            // Which will fail with timeout (and immediate connection break) since we didn't send anything else beside the first row
+            var ex = (await Assert.ThrowsAsync<NpgsqlException>(async () => await reader.ReadAsync()))!;
+            Assert.That(ex.InnerException, Is.TypeOf<TimeoutException>());
+
+            Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
+        }
+    }
+
     #endregion
 
     #region Initialization / setup / teardown
@@ -2380,7 +2627,7 @@ LANGUAGE plpgsql VOLATILE";
     readonly CommandBehavior Behavior;
     // ReSharper restore InconsistentNaming
 
-    public ReaderTests(MultiplexingMode multiplexingMode, CommandBehavior behavior) : base(multiplexingMode)
+    public ReaderTests(CommandBehavior behavior)
     {
         Behavior = behavior;
         IsSequential = (Behavior & CommandBehavior.SequentialAccess) != 0;
@@ -2401,11 +2648,58 @@ sealed class ExplodingTypeHandlerResolverFactory(bool safe) : PgTypeInfoResolver
         public PgTypeInfo? GetTypeInfo(Type? type, DataTypeName? dataTypeName, PgSerializerOptions options)
         {
             if (dataTypeName == DataTypeNames.Int4 && (type == typeof(int) || type is null))
-                return new(options, new ExplodingTypeHandler(safe), DataTypeNames.Int4);
+                return PgConcreteTypeInfo.Create(options, new ExplodingTypeHandler(safe), DataTypeNames.Int4);
 
             return null;
         }
     }
+}
+
+sealed class CustomStream : MemoryStream;
+
+sealed class CustomStreamResolverFactory : PgTypeInfoResolverFactory
+{
+    public override IPgTypeInfoResolver CreateResolver() => new Resolver();
+    public override IPgTypeInfoResolver? CreateArrayResolver() => null;
+
+    sealed class Resolver : IPgTypeInfoResolver
+    {
+        // Converter handles Stream but the info advertises CustomStream — HasExactType=false (under-reporting), which is
+        // the construction shape that previously enabled the cache's variance-tolerant CanReadTo to alias this info onto
+        // a Stream query.
+        public PgTypeInfo? GetTypeInfo(Type? type, DataTypeName? dataTypeName, PgSerializerOptions options)
+            => type == typeof(CustomStream) && dataTypeName == DataTypeNames.Bytea
+                ? PgConcreteTypeInfo.Create(options, new CustomStreamConverter(), DataTypeNames.Bytea, requestedType: typeof(CustomStream),
+                    // Under-reporting: converter produces Stream values that are actually CustomStream instances.
+                    supportsReading: true,
+                    supportsWriting: false)
+                : null;
+    }
+}
+
+sealed class CustomStreamConverter : PgStreamingConverter<Stream>
+{
+    public override Stream Read(PgReader reader)
+    {
+        using var bytes = reader.GetStream();
+        var ms = new CustomStream();
+        bytes.CopyTo(ms);
+        ms.Position = 0;
+        return ms;
+    }
+
+    public override async ValueTask<Stream> ReadAsync(PgReader reader, CancellationToken cancellationToken = default)
+    {
+        await using var bytes = reader.GetStream();
+        var ms = new CustomStream();
+        await bytes.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
+        ms.Position = 0;
+        return ms;
+    }
+
+    protected override Size BindValue(in BindContext context, Stream value, ref object? writeState) => throw new NotSupportedException();
+    public override void Write(PgWriter writer, Stream value) => throw new NotSupportedException();
+    public override ValueTask WriteAsync(PgWriter writer, Stream value, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 }
 
 class ExplodingTypeHandler : PgBufferedConverter<int>
@@ -2414,16 +2708,16 @@ class ExplodingTypeHandler : PgBufferedConverter<int>
 
     internal ExplodingTypeHandler(bool safe) => _safe = safe;
 
-    public override Size GetSize(SizeContext context, int value, ref object? writeState)
+    protected override Size BindValue(in BindContext context, int value, ref object? writeState)
         => throw new NotSupportedException();
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-        => CanConvertBufferedDefault(format, out bufferRequirements);
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Value };
 
-    protected override void WriteCore(PgWriter writer, int value)
+    public override void Write(PgWriter writer, int value)
         => throw new NotSupportedException();
 
-    protected override int ReadCore(PgReader reader)
+    public override int Read(PgReader reader)
     {
         if (_safe)
             throw new Exception("Safe read exception as requested");

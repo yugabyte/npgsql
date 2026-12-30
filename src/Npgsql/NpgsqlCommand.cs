@@ -8,18 +8,17 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.BackendMessages;
-using Npgsql.Util;
-using NpgsqlTypes;
-using static Npgsql.Util.Statics;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Util;
+using YBNpgsqlTypes;
+using static YBNpgsql.Util.Statics;
 using System.Diagnostics.CodeAnalysis;
-using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.Properties;
+using YBNpgsql.Internal;
+using YBNpgsql.Properties;
 using System.Collections;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Represents a SQL statement or function (stored procedure) to execute
@@ -51,7 +50,7 @@ public class NpgsqlCommand : DbCommand, ICloneable, IComponent
 
     internal List<NpgsqlBatchCommand> InternalBatchCommands { get; }
 
-    Activity? CurrentActivity;
+    internal Activity? CurrentActivity { get; private set; }
 
     /// <summary>
     /// Returns details about each statement that this command has executed.
@@ -183,8 +182,18 @@ public class NpgsqlCommand : DbCommand, ICloneable, IComponent
         {
             Debug.Assert(WrappingBatch is null);
 
-            if (State != CommandState.Idle)
-                ThrowHelper.ThrowInvalidOperationException("An open data reader exists for this command.");
+            switch (State)
+            {
+                case CommandState.Idle:
+                    break;
+                case CommandState.Disposed:
+                    ThrowHelper.ThrowObjectDisposedException(typeof(NpgsqlCommand).FullName);
+                    break;
+                case CommandState.InProgress:
+                default:
+                    ThrowHelper.ThrowInvalidOperationException("An open data reader exists for this command.");
+                    break;
+            }
 
             _commandText = value ?? string.Empty;
 
@@ -252,9 +261,12 @@ public class NpgsqlCommand : DbCommand, ICloneable, IComponent
             if (InternalConnection == value)
                 return;
 
-            InternalConnection = State == CommandState.Idle
-                ? (NpgsqlConnection?)value
-                : throw new InvalidOperationException("An open data reader exists for this command.");
+            InternalConnection = State switch
+            {
+                CommandState.Idle => (NpgsqlConnection?)value,
+                CommandState.Disposed => throw new ObjectDisposedException(typeof(NpgsqlCommand).FullName),
+                _ => throw new InvalidOperationException("An open data reader exists for this command."),
+            };
 
             Transaction = null;
         }
@@ -393,7 +405,12 @@ public class NpgsqlCommand : DbCommand, ICloneable, IComponent
         }
     }
 
-    internal void ResetPreparation() => _connectorPreparedOn = null;
+    internal void ResetPreparation()
+    {
+        _connectorPreparedOn = null;
+        foreach (var s in InternalBatchCommands)
+            s.ResetPreparation();
+    }
 
     #endregion State management
 
@@ -452,11 +469,10 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     {
         var conn = CheckAndGetConnection();
         Debug.Assert(conn is not null);
+        var connector = conn.Connector!;
 
         if (string.IsNullOrEmpty(CommandText))
             throw new InvalidOperationException("CommandText property has not been initialized");
-
-        using var _ = conn.StartTemporaryBindingScope(out var connector);
 
         foreach (var s in InternalBatchCommands)
             if (s.PreparedStatement?.IsExplicit == true)
@@ -660,8 +676,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     {
         var connection = CheckAndGetConnection();
         Debug.Assert(connection is not null);
-        if (connection.Settings.Multiplexing)
-            throw new NotSupportedException("Explicit preparation not supported with multiplexing");
         var connector = connection.Connector!;
         var logger = connector.CommandLogger;
 
@@ -671,7 +685,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
         {
             foreach (var batchCommand in InternalBatchCommands)
             {
-                batchCommand._parameters?.ProcessParameters(connector.SerializerOptions, validateValues: false, batchCommand.CommandType);
+                batchCommand._parameters?.ProcessParameters(connector.ReloadableState, validateValues: false, batchCommand.CommandType);
                 ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand);
 
                 needToPrepare = batchCommand.ExplicitPrepare(connector) || needToPrepare;
@@ -689,7 +703,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
         }
         else
         {
-            _parameters?.ProcessParameters(connector.SerializerOptions, validateValues: false, CommandType);
+            _parameters?.ProcessParameters(connector.ReloadableState, validateValues: false, CommandType);
             ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand: null);
 
             foreach (var batchCommand in InternalBatchCommands)
@@ -826,8 +840,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     {
         var connection = CheckAndGetConnection();
         Debug.Assert(connection is not null);
-        if (connection.Settings.Multiplexing)
-            throw new NotSupportedException("Explicit preparation not supported with multiplexing");
 
         var forall = true;
         foreach (var statement in InternalBatchCommands)
@@ -860,7 +872,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
                     if (!pStatement.IsExplicit)
                         connector.PreparedStatementManager.AutoPrepared[pStatement.AutoPreparedSlotIndex] = null;
 
-                    batchCommand.PreparedStatement = null;
+                    batchCommand.ResetPreparation();
                 }
             }
 
@@ -872,7 +884,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     #region Query analysis
 
-    internal void ProcessRawQuery(SqlQueryParser? parser, bool standardConformingStrings, NpgsqlBatchCommand? batchCommand)
+    internal void ProcessRawQuery(SqlQueryParser parser, bool standardConformingStrings, NpgsqlBatchCommand? batchCommand)
     {
         var (commandText, commandType, parameters) = batchCommand is null
             ? (CommandText, CommandType, _parameters)
@@ -911,6 +923,11 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
                 break;
 
             case PlaceholderType.NoParameters:
+                if (batchCommand is not null)
+                {
+                    batchCommand.FinalCommandText = batchCommand.CommandText;
+                    break;
+                }
                 // Unless the EnableSqlRewriting AppContext switch is explicitly disabled, queries with no parameters are parsed just
                 // like queries with named parameters, since they may contain a semicolon (legacy batching).
                 if (EnableSqlRewriting)
@@ -920,9 +937,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
             case PlaceholderType.Named:
                 if (!EnableSqlRewriting)
                     ThrowHelper.ThrowNotSupportedException($"Named parameters are not supported when Npgsql.{nameof(EnableSqlRewriting)} is disabled");
-
-                // The parser is cached on NpgsqlConnector - unless we're in multiplexing mode.
-                parser ??= new SqlQueryParser();
 
                 if (batchCommand is null)
                 {
@@ -995,9 +1009,8 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
                         seenNamedParam = true;
 
                         sqlBuilder
-                            .Append('"')
-                            .Append(parameter.TrimmedName.Replace("\"", "\"\""))
-                            .Append("\" := ");
+                            .AppendQuotedIdentifier(parameter.TrimmedName)
+                            .Append(" := ");
                     }
 
                     if (parameter.Direction == ParameterDirection.Output)
@@ -1036,9 +1049,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     #region Message Creation / Population
 
-    void BeginSend(NpgsqlConnector connector)
-        => connector.WriteBuffer.Timeout = TimeSpan.FromSeconds(CommandTimeout);
-
     internal Task Write(NpgsqlConnector connector, bool async, bool flush, CancellationToken cancellationToken = default)
     {
         return (_behavior & CommandBehavior.SchemaOnly) == 0
@@ -1052,7 +1062,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
             var syncCaller = !async;
             for (var i = 0; i < InternalBatchCommands.Count; i++)
             {
-                // The following is only for deadlock avoidance when doing sync I/O (so never in multiplexing)
+                // The following is only for deadlock avoidance when doing sync I/O
                 if (syncCaller && ShouldSchedule(ref async, i))
                     await new TaskSchedulerAwaitable(ConstrainedConcurrencyScheduler);
 
@@ -1118,11 +1128,24 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
                     await new TaskSchedulerAwaitable(ConstrainedConcurrencyScheduler);
 
                 var batchCommand = InternalBatchCommands[i];
+                var pStatement = batchCommand.PreparedStatement;
 
-                if (batchCommand.PreparedStatement?.State == PreparedState.Prepared)
-                    continue; // Prepared, we already have the RowDescription
+                pStatement?.RefreshLastUsed();
 
-                await connector.WriteParse(batchCommand.FinalCommandText!, batchCommand.StatementName,
+                Debug.Assert(batchCommand.FinalCommandText is not null);
+
+                if (pStatement != null && !batchCommand.IsPreparing)
+                {
+                    // Prepared, we already have the RowDescription
+                    Debug.Assert(pStatement.IsPrepared);
+                    continue;
+                }
+
+                // We may have a prepared statement that replaces an existing statement - close the latter first.
+                if (pStatement?.StatementBeingReplaced != null)
+                    await connector.WriteClose(StatementOrPortal.Statement, pStatement.StatementBeingReplaced.Name!, async, cancellationToken).ConfigureAwait(false);
+
+                await connector.WriteParse(batchCommand.FinalCommandText, batchCommand.StatementName,
                     batchCommand.CurrentParametersReadOnly,
                     async, cancellationToken).ConfigureAwait(false);
                 await connector.WriteDescribe(StatementOrPortal.Statement, batchCommand.StatementName, async, cancellationToken).ConfigureAwait(false);
@@ -1140,8 +1163,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     async Task SendDeriveParameters(NpgsqlConnector connector, bool async, CancellationToken cancellationToken = default)
     {
-        BeginSend(connector);
-
         var syncCaller = !async;
         for (var i = 0; i < InternalBatchCommands.Count; i++)
         {
@@ -1160,8 +1181,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     async Task SendPrepare(NpgsqlConnector connector, bool async, CancellationToken cancellationToken = default)
     {
-        BeginSend(connector);
-
         var syncCaller = !async;
         for (var i = 0; i < InternalBatchCommands.Count; i++)
         {
@@ -1209,8 +1228,6 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     async Task SendClose(NpgsqlConnector connector, bool async, CancellationToken cancellationToken = default)
     {
-        BeginSend(connector);
-
         foreach (var batchCommand in InternalBatchCommands)
         {
             if (!batchCommand.IsPrepared)
@@ -1364,16 +1381,12 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     public new Task<NpgsqlDataReader> ExecuteReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken = default)
         => ExecuteReader(async: true, behavior, cancellationToken).AsTask();
 
-    // TODO: Maybe pool these?
-    internal ManualResetValueTaskSource<NpgsqlConnector> ExecutionCompletion { get; }
-        = new();
-
     internal virtual async ValueTask<NpgsqlDataReader> ExecuteReader(bool async, CommandBehavior behavior, CancellationToken cancellationToken)
     {
         var conn = CheckAndGetConnection();
         _behavior = behavior;
 
-        NpgsqlConnector? connector;
+        NpgsqlConnector connector;
         if (_connector is not null)
         {
             Debug.Assert(conn is null);
@@ -1384,225 +1397,162 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
         else
         {
             Debug.Assert(conn is not null);
-            conn.TryGetBoundConnector(out connector);
+            connector = conn.Connector!;
         }
 
         try
         {
-            if (connector is not null)
+            var logger = connector.CommandLogger;
+            var reloadableState = connector.ReloadableState;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            // We cannot pass a token here, as we'll cancel a non-send query
+            // Also, we don't pass the cancellation token to StartUserAction, since that would make it scope to the entire action (command execution)
+            // whereas it should only be scoped to the Execute method.
+            connector.StartUserAction(ConnectorState.Executing, this, CancellationToken.None);
+
+            Task? sendTask;
+
+            var validateParameterValues = !behavior.HasFlag(CommandBehavior.SchemaOnly);
+            long startTimestamp;
+
+            try
             {
-                var logger = connector.CommandLogger;
+                var fullyPrepared = false;
 
-                cancellationToken.ThrowIfCancellationRequested();
-                // We cannot pass a token here, as we'll cancel a non-send query
-                // Also, we don't pass the cancellation token to StartUserAction, since that would make it scope to the entire action (command execution)
-                // whereas it should only be scoped to the Execute method.
-                connector.StartUserAction(ConnectorState.Executing, this, CancellationToken.None);
-
-                Task? sendTask;
-
-                var validateParameterValues = !behavior.HasFlag(CommandBehavior.SchemaOnly);
-                long startTimestamp;
-
-                try
+                switch (IsExplicitlyPrepared)
                 {
-                    switch (IsExplicitlyPrepared)
+                case true:
+                    Debug.Assert(_connectorPreparedOn != null);
+                    if (WrappingBatch is not null)
                     {
-                    case true:
-                        Debug.Assert(_connectorPreparedOn != null);
-                        if (WrappingBatch is not null)
+                        foreach (var batchCommand in InternalBatchCommands)
                         {
-                            foreach (var batchCommand in InternalBatchCommands)
+                            if (batchCommand.ConnectorPreparedOn != connector)
                             {
-                                if (batchCommand.ConnectorPreparedOn != connector)
-                                {
-                                    foreach (var s in InternalBatchCommands)
-                                        s.ResetPreparation();
-                                    ResetPreparation();
-                                    goto case false;
-                                }
-
-                                batchCommand._parameters?.ProcessParameters(connector.SerializerOptions, validateParameterValues, batchCommand.CommandType);
-                            }
-                        }
-                        else
-                        {
-                            if (_connectorPreparedOn != connector)
-                            {
-                                // The command was prepared, but since then the connector has changed. Detach all prepared statements.
-                                foreach (var s in InternalBatchCommands)
-                                    s.PreparedStatement = null;
                                 ResetPreparation();
                                 goto case false;
                             }
-                            _parameters?.ProcessParameters(connector.SerializerOptions, validateParameterValues, CommandType);
+
+                            batchCommand._parameters?.ProcessParameters(reloadableState, validateParameterValues, batchCommand.CommandType);
                         }
-
-                        NpgsqlEventSource.Log.CommandStartPrepared();
-                        connector.DataSource.MetricsReporter.CommandStartPrepared();
-                        break;
-
-                    case false:
-                        var numPrepared = 0;
-
-                        if (WrappingBatch is not null)
+                    }
+                    else
+                    {
+                        if (_connectorPreparedOn != connector)
                         {
+                            // The command was prepared, but since then the connector has changed. Detach all prepared statements.
+                            ResetPreparation();
+                            goto case false;
+                        }
+                        _parameters?.ProcessParameters(reloadableState, validateParameterValues, CommandType);
+                    }
+
+                    NpgsqlEventSource.Log.CommandStartPrepared();
+                    connector.DataSource.MetricsReporter.CommandStartPrepared();
+                    fullyPrepared = true;
+                    break;
+
+                case false:
+                    var numPrepared = 0;
+
+                    if (WrappingBatch is not null)
+                    {
+                        for (var i = 0; i < InternalBatchCommands.Count; i++)
+                        {
+                            var batchCommand = InternalBatchCommands[i];
+
+                            batchCommand._parameters?.ProcessParameters(reloadableState, validateParameterValues, batchCommand.CommandType);
+                            ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand);
+
+                            if (connector.Settings.MaxAutoPrepare > 0 && batchCommand.TryAutoPrepare(connector))
+                            {
+                                batchCommand.ConnectorPreparedOn = connector;
+                                numPrepared++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _parameters?.ProcessParameters(reloadableState, validateParameterValues, CommandType);
+                        ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand: null);
+
+                        if (connector.Settings.MaxAutoPrepare > 0)
                             for (var i = 0; i < InternalBatchCommands.Count; i++)
-                            {
-                                var batchCommand = InternalBatchCommands[i];
-
-                                batchCommand._parameters?.ProcessParameters(connector.SerializerOptions, validateParameterValues, batchCommand.CommandType);
-                                ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand);
-
-                                if (connector.Settings.MaxAutoPrepare > 0 && batchCommand.TryAutoPrepare(connector))
-                                {
-                                    batchCommand.ConnectorPreparedOn = connector;
+                                if (InternalBatchCommands[i].TryAutoPrepare(connector))
                                     numPrepared++;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            _parameters?.ProcessParameters(connector.SerializerOptions, validateParameterValues, CommandType);
-                            ProcessRawQuery(connector.SqlQueryParser, connector.UseConformingStrings, batchCommand: null);
-
-                            if (connector.Settings.MaxAutoPrepare > 0)
-                                for (var i = 0; i < InternalBatchCommands.Count; i++)
-                                    if (InternalBatchCommands[i].TryAutoPrepare(connector))
-                                        numPrepared++;
-                        }
-
-                        if (numPrepared > 0)
-                        {
-                            _connectorPreparedOn = connector;
-                            if (numPrepared == InternalBatchCommands.Count)
-                            {
-                                NpgsqlEventSource.Log.CommandStartPrepared();
-                                connector.DataSource.MetricsReporter.CommandStartPrepared();
-                            }
-                        }
-
-                        break;
                     }
 
-                    // If a cancellation is in progress, wait for it to "complete" before proceeding (#615)
-                    // We do it before changing the state because we only allow sending cancellation request if State == InProgress
-                    connector.ResetCancellation();
-
-                    State = CommandState.InProgress;
-
-                    if (logger.IsEnabled(LogLevel.Information))
+                    if (numPrepared > 0)
                     {
-                        connector.QueryLogStopWatch.Restart();
-
-                        if (logger.IsEnabled(LogLevel.Debug))
-                            LogExecutingCompleted(connector, executing: true);
+                        _connectorPreparedOn = connector;
+                        if (numPrepared == InternalBatchCommands.Count)
+                        {
+                            NpgsqlEventSource.Log.CommandStartPrepared();
+                            connector.DataSource.MetricsReporter.CommandStartPrepared();
+                            fullyPrepared = true;
+                        }
                     }
 
-                    NpgsqlEventSource.Log.CommandStart(CommandText);
-                    startTimestamp = connector.DataSource.MetricsReporter.ReportCommandStart();
-                    TraceCommandStart(connector.Settings, connector.DataSource.Configuration.TracingOptions);
-                    TraceCommandEnrich(connector);
-
-                    // We do not wait for the entire send to complete before proceeding to reading -
-                    // the sending continues in parallel with the user's reading. Waiting for the
-                    // entire send to complete would trigger a deadlock for multi-statement commands,
-                    // where PostgreSQL sends large results for the first statement, while we're sending large
-                    // parameter data for the second. See #641.
-                    // Instead, all sends for non-first statements are performed asynchronously (even if the user requested sync),
-                    // in a special synchronization context to prevents a dependency on the thread pool (which would also trigger
-                    // deadlocks).
-                    BeginSend(connector);
-                    sendTask = Write(connector, async, flush: true, CancellationToken.None);
-
-                    // The following is a hack. It raises an exception if one was thrown in the first phases
-                    // of the send (i.e. in parts of the send that executed synchronously). Exceptions may
-                    // still happen later and aren't properly handled. See #1323.
-                    if (sendTask.IsFaulted)
-                        sendTask.GetAwaiter().GetResult();
-                }
-                catch
-                {
-                    connector.EndUserAction();
-                    throw;
+                    break;
                 }
 
-                // TODO: DRY the following with multiplexing, but be careful with the cancellation registration...
-                var reader = connector.DataReader;
-                reader.Init(this, behavior, InternalBatchCommands, startTimestamp, sendTask);
-                connector.CurrentReader = reader;
-                if (async)
-                    await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
-                else
-                    reader.NextResult();
-
-                TraceReceivedFirstResponse(connector.DataSource.Configuration.TracingOptions);
-
-                return reader;
-            }
-            else
-            {
-                Debug.Assert(conn is not null);
-                Debug.Assert(conn.Settings.Multiplexing);
-
-                // The connection isn't bound to a connector - it's multiplexing time.
-                var dataSource = (MultiplexingDataSource)conn.NpgsqlDataSource;
-
-                if (!async)
-                {
-                    // The waiting on the ExecutionCompletion ManualResetValueTaskSource is necessarily
-                    // asynchronous, so allowing sync would mean sync-over-async.
-                    ThrowHelper.ThrowNotSupportedException("Synchronous command execution is not supported when multiplexing is on");
-                }
-
-                if (WrappingBatch is not null)
-                {
-                    foreach (var batchCommand in InternalBatchCommands)
-                    {
-                        batchCommand._parameters?.ProcessParameters(dataSource.SerializerOptions, validateValues: true, batchCommand.CommandType);
-                        ProcessRawQuery(null, standardConformingStrings: true, batchCommand);
-                    }
-                }
-                else
-                {
-                    _parameters?.ProcessParameters(dataSource.SerializerOptions, validateValues: true, CommandType);
-                    ProcessRawQuery(null, standardConformingStrings: true, batchCommand: null);
-                }
+                // If a cancellation is in progress, wait for it to "complete" before proceeding (#615)
+                // We do it before changing the state because we only allow sending cancellation request if State == InProgress
+                connector.ResetCancellation();
 
                 State = CommandState.InProgress;
 
-                TraceCommandStart(conn.Settings, conn.NpgsqlDataSource.Configuration.TracingOptions);
-
-                // TODO: Experiment: do we want to wait on *writing* here, or on *reading*?
-                // Previous behavior was to wait on reading, which throw the exception from ExecuteReader (and not from
-                // the first read). But waiting on writing would allow us to do sync writing and async reading.
-                ExecutionCompletion.Reset();
-                try
+                if (logger.IsEnabled(LogLevel.Information))
                 {
-                    await dataSource.MultiplexCommandWriter.WriteAsync(this, cancellationToken).ConfigureAwait(false);
-                }
-                catch (ChannelClosedException ex)
-                {
-                    Debug.Assert(ex.InnerException is not null);
-                    throw ex.InnerException;
-                }
-                connector = await new ValueTask<NpgsqlConnector>(ExecutionCompletion, ExecutionCompletion.Version).ConfigureAwait(false);
-                // TODO: Overload of StartBindingScope?
-                conn.Connector = connector;
-                connector.Connection = conn;
-                conn.ConnectorBindingScope = ConnectorBindingScope.Reader;
+                    connector.QueryLogStopWatch.Restart();
 
-                var reader = connector.DataReader;
-                reader.Init(this, behavior, InternalBatchCommands);
-                connector.CurrentReader = reader;
-                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                    if (logger.IsEnabled(LogLevel.Debug))
+                        LogExecutingCompleted(connector, executing: true);
+                }
 
-                return reader;
+                NpgsqlEventSource.Log.CommandStart(CommandText);
+                startTimestamp = connector.DataSource.MetricsReporter.ReportCommandStart();
+                TraceCommandStart(connector.DataSource.Configuration.TracingOptions, fullyPrepared);
+                TraceCommandEnrich(connector);
+
+                // We do not wait for the entire send to complete before proceeding to reading -
+                // the sending continues in parallel with the user's reading. Waiting for the
+                // entire send to complete would trigger a deadlock for multi-statement commands,
+                // where PostgreSQL sends large results for the first statement, while we're sending large
+                // parameter data for the second. See #641.
+                // Instead, all sends for non-first statements are performed asynchronously (even if the user requested sync),
+                // in a special synchronization context to prevents a dependency on the thread pool (which would also trigger
+                // deadlocks).
+                sendTask = Write(connector, async, flush: true, CancellationToken.None);
+
+                // The following is a hack. It raises an exception if one was thrown in the first phases
+                // of the send (i.e. in parts of the send that executed synchronously). Exceptions may
+                // still happen later and aren't properly handled. See #1323.
+                if (sendTask.IsFaulted)
+                    sendTask.GetAwaiter().GetResult();
             }
+            catch
+            {
+                connector.EndUserAction();
+                throw;
+            }
+
+            var reader = connector.DataReader;
+            reader.Init(this, behavior, InternalBatchCommands, startTimestamp, sendTask);
+            connector.CurrentReader = reader;
+            if (async)
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+            else
+                reader.NextResult();
+
+            TraceReceivedFirstResponse(connector.DataSource.Configuration.TracingOptions);
+
+            return reader;
         }
         catch (Exception e)
         {
-            var reader = connector?.CurrentReader;
+            var reader = connector.CurrentReader;
             if (e is not NpgsqlOperationInProgressException && reader is not null)
                 await reader.Cleanup(async).ConfigureAwait(false);
 
@@ -1616,7 +1566,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
             if ((behavior & CommandBehavior.CloseConnection) == CommandBehavior.CloseConnection)
             {
                 Debug.Assert(_connector is null && conn is not null);
-                conn.Close();
+                await conn.Close(async).ConfigureAwait(false);
             }
 
             throw;
@@ -1633,7 +1583,13 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     protected override DbTransaction? DbTransaction
     {
         get => _transaction;
-        set => _transaction = (NpgsqlTransaction?)value;
+        set
+        {
+            var tx = (NpgsqlTransaction?)value;
+            if (tx is { IsCompleted: true })
+                throw new InvalidOperationException("Transaction is already completed");
+            _transaction = tx;
+        }
     }
 
     /// <summary>
@@ -1708,7 +1664,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
 
     #region Tracing
 
-    internal void TraceCommandStart(NpgsqlConnectionStringBuilder settings, NpgsqlTracingOptions tracingOptions)
+    internal void TraceCommandStart(NpgsqlTracingOptions tracingOptions, bool? prepared)
     {
         Debug.Assert(CurrentActivity is null);
 
@@ -1718,16 +1674,16 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
                 ? tracingOptions.BatchFilter?.Invoke(WrappingBatch) ?? true
                 : tracingOptions.CommandFilter?.Invoke(this) ?? true;
 
-            var spanName = WrappingBatch is not null
-                ? tracingOptions.BatchSpanNameProvider?.Invoke(WrappingBatch)
-                : tracingOptions.CommandSpanNameProvider?.Invoke(this);
-
             if (enableTracing)
             {
+                var spanName = WrappingBatch is not null
+                    ? tracingOptions.BatchSpanNameProvider?.Invoke(WrappingBatch)
+                    : tracingOptions.CommandSpanNameProvider?.Invoke(this);
+
                 CurrentActivity = NpgsqlActivitySource.CommandStart(
-                    settings,
                     WrappingBatch is not null ? GetBatchFullCommandText() : CommandText,
                     CommandType,
+                    prepared,
                     spanName);
             }
         }
@@ -1756,7 +1712,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     {
         if (CurrentActivity is not null)
         {
-            NpgsqlActivitySource.CommandStop(CurrentActivity);
+            CurrentActivity.Dispose();
             CurrentActivity = null;
         }
     }
@@ -1821,6 +1777,7 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
     {
         var logParameters = connector.LoggingConfiguration.IsParameterLoggingEnabled || connector.Settings.LogParameters;
         var logger = connector.LoggingConfiguration.CommandLogger;
+        Debug.Assert(executing ? logger.IsEnabled(LogLevel.Debug) : logger.IsEnabled(LogLevel.Information));
 
         if (InternalBatchCommands.Count == 1)
         {
@@ -1858,9 +1815,9 @@ GROUP BY pg_proc.proargnames, pg_proc.proargtypes, pg_proc.proallargtypes, pg_pr
         {
             if (logParameters)
             {
-                var commands = new (string, object[])[InternalBatchCommands.Count];
+                var commands = new (string, IEnumerable<object>)[InternalBatchCommands.Count];
                 for (var i = 0; i < InternalBatchCommands.Count; i++)
-                    commands[i] = (InternalBatchCommands[i].FinalCommandText!, GetParametersForLogging(InternalBatchCommands[i]));
+                    commands[i] = (InternalBatchCommands[i].FinalCommandText!, new LoggingEnumerable<object>(GetParametersForLogging(InternalBatchCommands[i])));
 
                 if (executing)
                     LogMessages.ExecutingBatchWithParameters(logger, commands, connector.Id);

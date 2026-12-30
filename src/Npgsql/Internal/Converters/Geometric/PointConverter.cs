@@ -1,20 +1,17 @@
-using NpgsqlTypes;
+using YBNpgsqlTypes;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class PointConverter : PgBufferedConverter<NpgsqlPoint>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 2);
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(double) * 2) };
 
-    protected override NpgsqlPoint ReadCore(PgReader reader)
+    public override NpgsqlPoint Read(PgReader reader)
         => new(reader.ReadDouble(), reader.ReadDouble());
 
-    protected override void WriteCore(PgWriter writer, NpgsqlPoint value)
+    public override void Write(PgWriter writer, NpgsqlPoint value)
     {
         writer.WriteDouble(value.X);
         writer.WriteDouble(value.Y);

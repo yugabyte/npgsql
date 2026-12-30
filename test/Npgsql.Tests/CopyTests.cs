@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Specialized;
@@ -9,15 +9,15 @@ using System.Numerics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal;
-using Npgsql.Tests.Support;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.Tests.Support;
+using YBNpgsqlTypes;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
-public class CopyTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class CopyTests : TestBase
 {
     #region Issue 2257
 
@@ -227,8 +227,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_format_raw_binary_copy()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using (var conn = await OpenConnectionAsync())
         {
             var table = await CreateTempTable(conn, "blob BYTEA");
@@ -362,9 +360,9 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT field FROM {table}";
         await using var reader = await cmd.ExecuteReaderAsync();
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         Assert.That(reader.GetValue(0), Is.EqualTo(1234m));
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         Assert.That(reader.GetValue(0), Is.EqualTo(5678m));
     }
 
@@ -512,8 +510,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_format_binary_import()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "blob BYTEA");
         Assert.Throws<ArgumentException>(() => conn.BeginBinaryImport($"COPY {table} (blob) FROM STDIN"));
@@ -533,8 +529,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/5457")]
     public async Task MixedOperations()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
 
         using var reader = conn.BeginBinaryExport("""
@@ -558,8 +552,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test]
     public async Task ReadMoreColumnsThanExist()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
 
         using var reader = conn.BeginBinaryExport("""
@@ -585,8 +577,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test]
     public async Task ReadZeroSizedColumns()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
 
         using var reader = conn.BeginBinaryExport("""
@@ -615,10 +605,8 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     }
 
     [Test]
-    public async Task ReadConverterResolverType()
+    public async Task ReadTypeInfoProviderType()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
 
         using (var reader = conn.BeginBinaryExport("""
@@ -653,8 +641,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test]
     public async Task StreamingRead()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
 
         var str = new string('a', PgReader.MaxPreparedTextReaderSize + 1);
@@ -668,8 +654,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_format_binary_export()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "blob BYTEA");
         Assert.Throws<ArgumentException>(() => conn.BeginBinaryExport($"COPY {table} (blob) TO STDOUT"));
@@ -677,12 +661,8 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
     }
 
     [Test, NonParallelizable, IssueLink("https://github.com/npgsql/npgsql/issues/661")]
-    [Ignore("Unreliable")]
     public async Task Unexpected_exception_binary_import()
     {
-        if (IsMultiplexing)
-            return;
-
         // Use a private data source since we terminate the connection below (affects database state)
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
@@ -701,7 +681,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
             writer.StartRow();
             writer.Write(data);
             writer.Dispose();
-        }, Throws.Exception.TypeOf<IOException>());
+        }, Throws.Exception.InstanceOf<NpgsqlException>());
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
     }
 
@@ -753,7 +733,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 8)");
                 {
                     var str = reader.Read<string>();
                     Assert.That(str.Length, Is.EqualTo(len));
-                    Assert.True(str.AsSpan().IndexOfAnyExcept('x') is -1);
+                    Assert.That(str.AsSpan().IndexOfAnyExcept('x') is -1);
                 }
             }
             Assert.That(row, Is.EqualTo(100));
@@ -980,7 +960,7 @@ INSERT INTO {table} (bits, bitvector, bitarray) VALUES (B'00000001101', B'000000
             var buffer = new byte[32];
             await stream.ReadExactlyAsync(buffer, 0, buffer.Length);
             stream.Cancel();
-            Assert.DoesNotThrowAsync(async () => await stream.DisposeAsync());
+            await Assert.DoesNotThrowAsync(async () => await stream.DisposeAsync());
         }
         Assert.That(async () => await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1), "The connection is still OK");
     }
@@ -996,7 +976,7 @@ INSERT INTO {table} (bits, bitvector, bitarray) VALUES (B'00000001101', B'000000
             await exporter.StartRowAsync();
             await exporter.ReadAsync<string>();
             exporter.Cancel();
-            Assert.DoesNotThrowAsync(async () => await exporter.DisposeAsync());
+            await Assert.DoesNotThrowAsync(async () => await exporter.DisposeAsync());
         }
         Assert.That(async () => await conn.ExecuteScalarAsync("SELECT 1"), Is.EqualTo(1), "The connection is still OK");
     }
@@ -1123,8 +1103,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_table_definition_text_import()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         Assert.Throws<PostgresException>(() => conn.BeginTextImport("COPY table_is_not_exist (blob) FROM STDIN"));
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Open));
@@ -1134,8 +1112,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_format_text_import()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "blob BYTEA");
         Assert.Throws<Exception>(() => conn.BeginTextImport($"COPY {table} (blob) FROM STDIN BINARY"));
@@ -1145,8 +1121,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_table_definition_text_export()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         Assert.Throws<PostgresException>(() => conn.BeginTextExport("COPY table_is_not_exist (blob) TO STDOUT"));
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Open));
@@ -1156,8 +1130,6 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/2330")]
     public async Task Wrong_format_text_export()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
         using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "blob BYTEA");
         Assert.Throws<Exception>(() => conn.BeginTextExport($"COPY {table} (blob) TO STDOUT BINARY"));
@@ -1291,7 +1263,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
         Assert.That(await conn.ExecuteScalarAsync($"SELECT COUNT(*) FROM {table}"), Is.EqualTo(2));
     }
 
-    [Test, Description("Tests nested binding scopes in multiplexing")]
+    [Test]
     public async Task Within_transaction()
     {
         using var conn = await OpenConnectionAsync();
@@ -1334,8 +1306,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4199")]
     public async Task Copy_from_is_not_supported_in_regular_command_execution()
     {
-        // Run in a separate pool to protect other queries in multiplexing
-        // because we're going to break the connection on CopyInResponse
+        // Run in a separate pool because we're going to break the connection on CopyInResponse
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
         var table = await CreateTempTable(conn, "foo INT");
@@ -1346,8 +1317,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/4974")]
     public async Task Copy_to_is_not_supported_in_regular_command_execution()
     {
-        // Run in a separate pool to protect other queries in multiplexing
-        // because we're going to break the connection on CopyInResponse
+        // Run in a separate pool because we're going to break the connection on CopyInResponse
         await using var dataSource = CreateDataSource();
         await using var conn = await dataSource.OpenConnectionAsync();
         var table = await CreateTempTable(conn, "foo INT");
@@ -1356,7 +1326,7 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
     }
 
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/5209")]
-    [Platform(Exclude = "MacOsX", Reason = "Write might not throw an exception")]
+    [Platform(Exclude = PlatformNames.MacOSX, Reason = "Write might not throw an exception")]
     public async Task RawBinaryCopy_write_nre([Values] bool async)
     {
         await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
@@ -1372,10 +1342,49 @@ INSERT INTO {table} (field_text, field_int4) VALUES ('HELLO', 1)");
         server.Close();
         var value = Encoding.UTF8.GetBytes(new string('a', conn.Settings.WriteBufferSize * 2));
         if (async)
-            Assert.ThrowsAsync<NpgsqlException>(async () => await stream.WriteAsync(value));
+            await Assert.ThrowsAsync<NpgsqlException>(async () => await stream.WriteAsync(value));
         else
             Assert.Throws<NpgsqlException>(() => stream.Write(value));
         Assert.That(conn.FullState, Is.EqualTo(ConnectionState.Broken));
+    }
+
+    [Test, Description("A COPY to or from a file on the server completes without copying through the client")]
+    public async Task Copy_api_with_command_that_completes_without_copying(
+        [Values("BinaryExport", "BinaryImport", "RawBinaryCopy")] string api)
+    {
+        await using var postmasterMock = PgPostmasterMock.Start(ConnectionString);
+        await using var dataSource = CreateDataSource(postmasterMock.ConnectionString);
+        await using var conn = await dataSource.OpenConnectionAsync();
+        var server = await postmasterMock.WaitForServerConnection();
+
+        const string command = "COPY SomeTable TO '/some/file' (FORMAT BINARY)";
+        await server
+            .WriteCommandComplete("COPY 1")
+            .WriteReadyForQuery()
+            .FlushAsync();
+
+        Assert.That(async () =>
+        {
+            switch (api)
+            {
+            case "BinaryExport":
+                await using (await conn.BeginBinaryExportAsync(command)) { }
+                break;
+            case "BinaryImport":
+                await using (await conn.BeginBinaryImportAsync(command)) { }
+                break;
+            default:
+                await using (await conn.BeginRawBinaryCopyAsync(command)) { }
+                break;
+            }
+        }, Throws.InvalidOperationException);
+        await server.ExpectSimpleQuery(command).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The connection is still in sync
+        var queryTask = conn.ExecuteScalarAsync("SELECT 1");
+        await server.ExpectExtendedQuery().WaitAsync(TimeSpan.FromSeconds(10));
+        await server.WriteScalarResponseAndFlush(1);
+        Assert.That(await queryTask, Is.EqualTo(1));
     }
 
     #endregion

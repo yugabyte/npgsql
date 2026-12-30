@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 static class PostgresEnvironment
 {
@@ -49,6 +49,12 @@ static class PostgresEnvironment
     internal static string? TargetSessionAttributes => Environment.GetEnvironmentVariable("PGTARGETSESSIONATTRS");
 
     internal static string? SslNegotiation => Environment.GetEnvironmentVariable("PGSSLNEGOTIATION");
+
+    internal static string? GssEncryptionMode => Environment.GetEnvironmentVariable("PGGSSENCMODE");
+
+    internal static string? RequireAuth => Environment.GetEnvironmentVariable("PGREQUIREAUTH");
+
+    internal static string? AppName => Environment.GetEnvironmentVariable("PGAPPNAME");
 
     static string? GetHomeDir()
         => Environment.GetEnvironmentVariable(RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "APPDATA" : "HOME");

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading.Tasks;
@@ -7,12 +7,12 @@ using GeoJSON.Net.Converters;
 using GeoJSON.Net.CoordinateReferenceSystem;
 using GeoJSON.Net.Geometry;
 using Newtonsoft.Json;
-using Npgsql.Tests;
-using NpgsqlTypes;
+using YBNpgsqlTypes;
+using YBNpgsql.Tests;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.PluginTests;
+namespace YBNpgsql.PluginTests;
 
 public class GeoJSONTests : TestBase
 {
@@ -163,7 +163,8 @@ public class GeoJSONTests : TestBase
         await using var conn = await OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand("SELECT @p", conn);
         cmd.Parameters.AddWithValue("p", data.Geometry);
-        Assert.That(async () => await cmd.ExecuteScalarAsync(), Throws.ArgumentException);
+        Assert.That(async () => await cmd.ExecuteScalarAsync(),
+            Throws.TypeOf<InvalidCastException>().With.InnerException.TypeOf<ArgumentException>());
     }
 
     [Test]
@@ -216,7 +217,8 @@ public class GeoJSONTests : TestBase
         await using var conn = await OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand("SELECT st_srid(@p)", conn);
         cmd.Parameters.AddWithValue("p", new Point(new Position(0d, 0d)) { CRS = new NamedCRS("ill:formed") });
-        Assert.That(async () => await cmd.ExecuteScalarAsync(), Throws.TypeOf<FormatException>());
+        Assert.That(async () => await cmd.ExecuteScalarAsync(),
+            Throws.TypeOf<InvalidCastException>().With.InnerException.TypeOf<FormatException>());
     }
 
     [Test]
@@ -225,7 +227,8 @@ public class GeoJSONTests : TestBase
         await using var conn = await OpenConnectionAsync();
         await using var cmd = new NpgsqlCommand("SELECT st_srid(@p)", conn);
         cmd.Parameters.AddWithValue("p", new Point(new Position(0d, 0d)) { CRS = new LinkedCRS("href") });
-        Assert.That(async () => await cmd.ExecuteScalarAsync(), Throws.TypeOf<NotSupportedException>());
+        Assert.That(async () => await cmd.ExecuteScalarAsync(),
+            Throws.TypeOf<InvalidCastException>().With.InnerException.TypeOf<NotSupportedException>());
     }
 
     [Test]
@@ -304,7 +307,7 @@ public class GeoJSONTests : TestBase
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT field FROM {table}";
         await using var reader = await cmd.ExecuteReaderAsync();
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         var actual = reader.GetValue(0);
         Assert.That(actual, Is.EqualTo(data.Geometry));
     }
@@ -341,7 +344,7 @@ public class GeoJSONTests : TestBase
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"SELECT field FROM {table}";
         await using var reader = await cmd.ExecuteReaderAsync();
-        Assert.IsTrue(await reader.ReadAsync());
+        Assert.That(await reader.ReadAsync());
         var actual = reader.GetValue(0);
         Assert.That(actual, Is.EqualTo(geometry));
     }

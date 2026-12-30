@@ -1,12 +1,13 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
-using Npgsql.PostgresTypes;
-using Npgsql.Util;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.PostgresTypes;
+using YBNpgsql.Util;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 /// <summary>
 /// Base class for implementations which provide information about PostgreSQL and PostgreSQL-like databases
@@ -241,9 +242,9 @@ public abstract class NpgsqlDatabaseInfo
             ByFullName[type.DataTypeName.Value] = type;
             // If more than one type exists with the same partial name, we place a null value.
             // This allows us to detect this case later and force the user to use full names only.
-            ByName[type.InternalName] = ByName.ContainsKey(type.InternalName)
-                ? null
-                : type;
+            var typeInternalName = type.InternalName;
+            if (!ByName.TryAdd(typeInternalName, type))
+                ByName[typeInternalName] = null;
 
             switch (type)
             {
@@ -321,11 +322,11 @@ public abstract class NpgsqlDatabaseInfo
         Factories = factories;
     }
 
-    internal static async Task<NpgsqlDatabaseInfo> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+    internal static async Task<NpgsqlDatabaseInfo> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
         foreach (var factory in Factories)
         {
-            var dbInfo = await factory.Load(conn, timeout, async).ConfigureAwait(false);
+            var dbInfo = await factory.Load(conn, timeout, async, cancellationToken).ConfigureAwait(false);
             if (dbInfo != null)
             {
                 dbInfo.ProcessTypes();

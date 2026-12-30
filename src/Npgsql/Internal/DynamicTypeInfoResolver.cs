@@ -1,17 +1,12 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
-using Npgsql.Internal.Postgres;
-using Npgsql.PostgresTypes;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.PostgresTypes;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
-#if NET9_0_OR_GREATER
 [RequiresDynamicCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-#else
-[RequiresUnreferencedCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-[RequiresDynamicCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-#endif
 public abstract class DynamicTypeInfoResolver : IPgTypeInfoResolver
 {
     public PgTypeInfo? GetTypeInfo(Type? type, DataTypeName? dataTypeName, PgSerializerOptions options)
@@ -47,12 +42,7 @@ public abstract class DynamicTypeInfoResolver : IPgTypeInfoResolver
 
     protected abstract DynamicMappingCollection? GetMappings(Type? type, DataTypeName dataTypeName, PgSerializerOptions options);
 
-#if NET9_0_OR_GREATER
     [RequiresDynamicCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-#else
-    [RequiresUnreferencedCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-    [RequiresDynamicCode("A dynamic type info resolver may need to construct a generic converter for a statically unknown type.")]
-#endif
     protected class DynamicMappingCollection
     {
         TypeInfoMappingCollection? _mappings;
@@ -65,10 +55,11 @@ public abstract class DynamicTypeInfoResolver : IPgTypeInfoResolver
 
         public DynamicMappingCollection AddMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type type, string dataTypeName, TypeInfoFactory factory, Func<TypeInfoMapping, TypeInfoMapping>? configureMapping = null)
         {
-            if (type.IsValueType && Nullable.GetUnderlyingType(type) is not null)
-                throw new NotSupportedException("Mapping nullable types is not supported, map its underlying type instead to get both.");
-
             if (type.IsValueType)
+            {
+                if (Nullable.GetUnderlyingType(type) is not null)
+                    throw new NotSupportedException("Mapping nullable types is not supported, map its underlying type instead to get both.");
+
                 typeof(TypeInfoMappingCollection)
                     .GetMethod(nameof(TypeInfoMappingCollection.AddStructType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
                     .MakeGenericMethod(type).Invoke(_mappings ??= new(),
@@ -77,7 +68,9 @@ public abstract class DynamicTypeInfoResolver : IPgTypeInfoResolver
                         factory,
                         configureMapping
                     ]);
+            }
             else
+            {
                 typeof(TypeInfoMappingCollection)
                     .GetMethod(nameof(TypeInfoMappingCollection.AddType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
                     .MakeGenericMethod(type).Invoke(_mappings ??= new(),
@@ -86,58 +79,77 @@ public abstract class DynamicTypeInfoResolver : IPgTypeInfoResolver
                         factory,
                         configureMapping
                     ]);
+            }
             return this;
         }
 
         public DynamicMappingCollection AddArrayMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type elementType, string dataTypeName)
         {
             if (elementType.IsValueType)
+            {
+                if (Nullable.GetUnderlyingType(elementType) is not null)
+                    throw new NotSupportedException("Mapping nullable types is not supported, map its underlying type instead to get both.");
+
                 typeof(TypeInfoMappingCollection)
                     .GetMethod(nameof(TypeInfoMappingCollection.AddStructArrayType), [typeof(string)])!
                     .MakeGenericMethod(elementType).Invoke(_mappings ??= new(), [dataTypeName]);
+            }
             else
+            {
                 typeof(TypeInfoMappingCollection)
                     .GetMethod(nameof(TypeInfoMappingCollection.AddArrayType), [typeof(string)])!
                     .MakeGenericMethod(elementType).Invoke(_mappings ??= new(), [dataTypeName]);
+            }
             return this;
         }
 
-        public DynamicMappingCollection AddResolverMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type type, string dataTypeName, TypeInfoFactory factory, Func<TypeInfoMapping, TypeInfoMapping>? configureMapping = null)
+        public DynamicMappingCollection AddProviderMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type type, string dataTypeName, TypeInfoFactory factory, Func<TypeInfoMapping, TypeInfoMapping>? configureMapping = null)
         {
-            if (type.IsValueType && Nullable.GetUnderlyingType(type) is not null)
-                throw new NotSupportedException("Mapping nullable types is not supported");
-
             if (type.IsValueType)
+            {
+                if (Nullable.GetUnderlyingType(type) is not null)
+                    throw new NotSupportedException("Mapping nullable types is not supported, map its underlying type instead to get both.");
+
                 typeof(TypeInfoMappingCollection)
-                    .GetMethod(nameof(TypeInfoMappingCollection.AddResolverStructType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
+                    .GetMethod(nameof(TypeInfoMappingCollection.AddProviderStructType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
                     .MakeGenericMethod(type).Invoke(_mappings ??= new(),
                     [
                         dataTypeName,
                         factory,
                         configureMapping
                     ]);
+            }
             else
+            {
                 typeof(TypeInfoMappingCollection)
-                    .GetMethod(nameof(TypeInfoMappingCollection.AddResolverType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
+                    .GetMethod(nameof(TypeInfoMappingCollection.AddProviderType), [typeof(string), typeof(TypeInfoFactory), typeof(Func<TypeInfoMapping, TypeInfoMapping>)])!
                     .MakeGenericMethod(type).Invoke(_mappings ??= new(),
                     [
                         dataTypeName,
                         factory,
                         configureMapping
                     ]);
+            }
             return this;
         }
 
-        public DynamicMappingCollection AddResolverArrayMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type elementType, string dataTypeName)
+        public DynamicMappingCollection AddProviderArrayMapping([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)]Type elementType, string dataTypeName)
         {
             if (elementType.IsValueType)
+            {
+                if (Nullable.GetUnderlyingType(elementType) is not null)
+                    throw new NotSupportedException("Mapping nullable types is not supported, map its underlying type instead to get both.");
+
                 typeof(TypeInfoMappingCollection)
-                    .GetMethod(nameof(TypeInfoMappingCollection.AddResolverStructArrayType), [typeof(string)])!
+                    .GetMethod(nameof(TypeInfoMappingCollection.AddProviderStructArrayType), [typeof(string)])!
                     .MakeGenericMethod(elementType).Invoke(_mappings ??= new(), [dataTypeName]);
+            }
             else
+            {
                 typeof(TypeInfoMappingCollection)
-                    .GetMethod(nameof(TypeInfoMappingCollection.AddResolverArrayType), [typeof(string)])!
+                    .GetMethod(nameof(TypeInfoMappingCollection.AddProviderArrayType), [typeof(string)])!
                     .MakeGenericMethod(elementType).Invoke(_mappings ??= new(), [dataTypeName]);
+            }
             return this;
         }
 

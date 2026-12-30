@@ -7,13 +7,13 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Npgsql.Internal;
-using Npgsql.Internal.ResolverFactories;
-using Npgsql.NameTranslation;
-using Npgsql.TypeMapping;
-using NpgsqlTypes;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.ResolverFactories;
+using YBNpgsql.NameTranslation;
+using YBNpgsql.TypeMapping;
+using YBNpgsqlTypes;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Provides a simple API for configuring and creating an <see cref="NpgsqlDataSource" />, from which database connections can be obtained.
@@ -41,7 +41,7 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     }
 
     /// <summary>
-    /// A connection string builder that can be used to configured the connection string on the builder.
+    /// A connection string builder that can be used to configure the connection string on the builder.
     /// </summary>
     public NpgsqlConnectionStringBuilder ConnectionStringBuilder => _internalBuilder.ConnectionStringBuilder;
 
@@ -59,7 +59,8 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
             new FullTextSearchTypeInfoResolverFactory(),
             new NetworkTypeInfoResolverFactory(),
             new GeometricTypeInfoResolverFactory(),
-            new LTreeTypeInfoResolverFactory()
+            new LTreeTypeInfoResolverFactory(),
+            new CubeTypeInfoResolverFactory()
         ], static () =>
         {
             var builder = new PgTypeInfoResolverChainBuilder();
@@ -88,6 +89,7 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
             instance.AppendResolverFactory(new NetworkTypeInfoResolverFactory());
             instance.AppendResolverFactory(new GeometricTypeInfoResolverFactory());
             instance.AppendResolverFactory(new LTreeTypeInfoResolverFactory());
+            instance.AppendResolverFactory(new CubeTypeInfoResolverFactory());
         };
         _internalBuilder.ConfigureResolverChain = static chain => chain.Add(UnsupportedTypeInfoResolver);
         _internalBuilder.EnableTransportSecurity();
@@ -250,7 +252,7 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     /// <param name="sslClientAuthenticationOptionsCallback">The callback to customize SslStream's authentication options.</param>
     /// <remarks>
     /// <para>
-    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions?view=net-8.0"/>.
+    /// See <see href="https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslclientauthenticationoptions"/>.
     /// </para>
     /// </remarks>
     /// <returns>The same builder instance so that multiple calls can be chained.</returns>
@@ -296,6 +298,17 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     }
 
     /// <summary>
+    /// Sets the <see cref="X509Certificate2Collection" /> that will be used validate SSL certificate, received from the server.
+    /// </summary>
+    /// <param name="rootCertificates">The CA certificates.</param>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    public NpgsqlDataSourceBuilder UseRootCertificates(X509Certificate2Collection? rootCertificates)
+    {
+        _internalBuilder.UseRootCertificates(rootCertificates);
+        return this;
+    }
+
+    /// <summary>
     /// Specifies a callback that will be used to validate SSL certificate, received from the server.
     /// </summary>
     /// <param name="rootCertificateCallback">The callback to get CA certificate.</param>
@@ -308,6 +321,23 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     public NpgsqlDataSourceBuilder UseRootCertificateCallback(Func<X509Certificate2>? rootCertificateCallback)
     {
         _internalBuilder.UseRootCertificateCallback(rootCertificateCallback);
+        return this;
+    }
+
+    /// <summary>
+    /// Specifies a callback that will be used to validate SSL certificate, received from the server.
+    /// </summary>
+    /// <param name="rootCertificateCallback">The callback to get CA certificates.</param>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    /// <remarks>
+    /// This overload, which accepts a callback, is suitable for scenarios where the certificate rotates
+    /// and might change during the lifetime of the application.
+    /// When that's not the case, use the overload which directly accepts the certificate.
+    /// </remarks>
+    /// <returns>The same builder instance so that multiple calls can be chained.</returns>
+    public NpgsqlDataSourceBuilder UseRootCertificatesCallback(Func<X509Certificate2Collection>? rootCertificateCallback)
+    {
+        _internalBuilder.UseRootCertificatesCallback(rootCertificateCallback);
         return this;
     }
 
@@ -385,6 +415,11 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     #region Type mapping
 
     /// <inheritdoc />
+    void INpgsqlTypeMapper.AddDbTypeResolverFactory(DbTypeResolverFactory factory)
+        => ((INpgsqlTypeMapper)_internalBuilder).AddDbTypeResolverFactory(factory);
+
+    /// <inheritdoc />
+    [Experimental(NpgsqlDiagnostics.ConvertersExperimental)]
     public void AddTypeInfoResolverFactory(PgTypeInfoResolverFactory factory)
         => _internalBuilder.AddTypeInfoResolverFactory(factory);
 
@@ -565,6 +600,10 @@ public sealed class NpgsqlDataSourceBuilder : INpgsqlTypeMapper
     /// </summary>
     public NpgsqlMultiHostDataSource BuildMultiHost()
         => _internalBuilder.BuildMultiHost();
+
+    // Used in testing.
+    internal (NpgsqlConnectionStringBuilder, NpgsqlDataSourceConfiguration) PrepareConfiguration()
+        => _internalBuilder.PrepareConfiguration();
 
     INpgsqlTypeMapper INpgsqlTypeMapper.ConfigureJsonOptions(JsonSerializerOptions serializerOptions)
         => ConfigureJsonOptions(serializerOptions);

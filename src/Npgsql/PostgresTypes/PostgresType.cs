@@ -1,7 +1,8 @@
-﻿using System;
-using Npgsql.Internal.Postgres;
+using System;
+using System.Diagnostics.CodeAnalysis;
+using YBNpgsql.Internal.Postgres;
 
-namespace Npgsql.PostgresTypes;
+namespace YBNpgsql.PostgresTypes;
 
 /// <summary>
 /// Represents a PostgreSQL data type, such as int4 or text, as discovered from pg_type.
@@ -20,13 +21,12 @@ public abstract class PostgresType
     /// Constructs a representation of a PostgreSQL data type.
     /// </summary>
     /// <param name="ns">The data type's namespace (or schema).</param>
-    /// <param name="name">The data type's name.</param>
+    /// <param name="name">The data type's display name.</param>
     /// <param name="oid">The data type's OID.</param>
     private protected PostgresType(string ns, string name, uint oid)
     {
-        DataTypeName = DataTypeName.FromDisplayName(name, ns);
+        DataTypeName = DataTypeName.FromDisplayName(ns is null or "pg_catalog" ? name : ns + "." + name);
         OID = oid;
-        FullName = Namespace + "." + Name;
     }
 
     /// <summary>
@@ -38,7 +38,6 @@ public abstract class PostgresType
     {
         DataTypeName = dataTypeName;
         OID = oid.Value;
-        FullName = Namespace + "." + Name;
     }
 
     #endregion
@@ -67,7 +66,8 @@ public abstract class PostgresType
     /// <summary>
     /// The full name of the backend type, including its namespace.
     /// </summary>
-    public string FullName { get; }
+    [field: MaybeNull]
+    public string FullName => field ??= Namespace + "." + Name;
 
     internal DataTypeName DataTypeName { get; }
 

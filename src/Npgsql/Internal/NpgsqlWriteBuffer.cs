@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
@@ -7,10 +7,10 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Util;
+using YBNpgsql.Util;
 using static System.Threading.Timeout;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 /// <summary>
 /// A buffer used by Npgsql to write data to the socket efficiently.
@@ -20,8 +20,10 @@ sealed class NpgsqlWriteBuffer : IDisposable
 {
     #region Fields and Properties
 
-    internal static readonly UTF8Encoding UTF8Encoding = new(false, true);
-    internal static readonly UTF8Encoding RelaxedUTF8Encoding = new(false, false);
+    internal static readonly UTF8Encoding UTF8Encoding = new ThrowingUTF8Encoding();
+    internal static readonly UTF8Encoding RelaxedUTF8Encoding = Encoding.UTF8 as UTF8Encoding ?? new(false, throwOnInvalidBytes: false);
+
+    sealed class ThrowingUTF8Encoding() : UTF8Encoding(false, throwOnInvalidBytes: true);
 
     internal readonly NpgsqlConnector Connector;
 
@@ -44,6 +46,8 @@ sealed class NpgsqlWriteBuffer : IDisposable
             if (_timeoutCts.Timeout != value)
             {
                 Debug.Assert(_underlyingSocket != null);
+                // Timeout should never be between 0 and 1 milliseconds because casting it to int will make it infinite
+                Debug.Assert(value.TotalMilliseconds is <= 0 or >= 1);
 
                 if (value > TimeSpan.Zero)
                 {
@@ -71,7 +75,7 @@ sealed class NpgsqlWriteBuffer : IDisposable
 
     // (Re)init to make sure we'll refetch from the write buffer.
     internal PgWriter GetWriter(NpgsqlDatabaseInfo typeCatalog, FlushMode flushMode = FlushMode.None)
-        => _pgWriter.Init(typeCatalog, flushMode);
+        => _pgWriter.Init(typeCatalog, Connector?.SerializerOptions.ConversionContext ?? PgConversionContext.Empty, flushMode);
 
     internal readonly byte[] Buffer;
     readonly Encoder _textEncoder;
@@ -83,6 +87,8 @@ sealed class NpgsqlWriteBuffer : IDisposable
 
     bool _disposed;
     readonly PgWriter _pgWriter;
+
+    Span<byte> Span => Buffer.AsSpan(WritePosition, WriteSpaceLeft);
 
     /// <summary>
     /// The minimum buffer size possible.
@@ -273,7 +279,6 @@ sealed class NpgsqlWriteBuffer : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteByte(byte value)
     {
-        CheckBounds<byte>();
         Buffer[WritePosition] = value;
         WritePosition += sizeof(byte);
     }
@@ -281,94 +286,96 @@ sealed class NpgsqlWriteBuffer : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteInt16(short value)
     {
-        CheckBounds<short>();
-        Unsafe.WriteUnaligned(ref Buffer[WritePosition], BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        BinaryPrimitives.WriteInt16BigEndian(GetWriteSpan(sizeof(short)), value);
         WritePosition += sizeof(short);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteUInt16(ushort value)
     {
-        CheckBounds<ushort>();
-        Unsafe.WriteUnaligned(ref Buffer[WritePosition], BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        BinaryPrimitives.WriteUInt16BigEndian(GetWriteSpan(sizeof(ushort)), value);
         WritePosition += sizeof(ushort);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteInt32(int value)
     {
-        CheckBounds<int>();
-        Unsafe.WriteUnaligned(ref Buffer[WritePosition], BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        BinaryPrimitives.WriteInt32BigEndian(GetWriteSpan(sizeof(int)), value);
         WritePosition += sizeof(int);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteUInt32(uint value)
     {
-        CheckBounds<uint>();
-        Unsafe.WriteUnaligned(ref Buffer[WritePosition], BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        BinaryPrimitives.WriteUInt32BigEndian(GetWriteSpan(sizeof(uint)), value);
         WritePosition += sizeof(uint);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void WriteInt64(long value)
     {
-        CheckBounds<long>();
-        Unsafe.WriteUnaligned(ref Buffer[WritePosition], BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(value) : value);
+        BinaryPrimitives.WriteInt64BigEndian(GetWriteSpan(sizeof(long)), value);
         WritePosition += sizeof(long);
     }
 
-    [Conditional("DEBUG")]
-    unsafe void CheckBounds<T>() where T : unmanaged
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    Span<byte> GetWriteSpan(int byteCount)
     {
-        if (sizeof(T) > WriteSpaceLeft)
+        var buffer = Buffer;
+        var position = WritePosition;
+        if ((ulong)(uint)position + (uint)byteCount > (uint)buffer.Length)
             ThrowNotSpaceLeft();
+
+        // The guard above lets the JIT eliminate AsSpan's duplicate bounds check.
+        return buffer.AsSpan(position, byteCount);
     }
 
     static void ThrowNotSpaceLeft()
         => ThrowHelper.ThrowInvalidOperationException("There is not enough space left in the buffer.");
 
     public Task WriteString(string s, int byteLen, bool async, CancellationToken cancellationToken = default)
-        => WriteString(s, s.Length, byteLen, async, cancellationToken);
-
-    public Task WriteString(string s, int charLen, int byteLen, bool async, CancellationToken cancellationToken = default)
     {
         if (byteLen <= WriteSpaceLeft)
         {
-            WriteString(s, charLen);
+            WriteString(s);
             return Task.CompletedTask;
         }
-        return WriteStringLong(this, async, s, charLen, byteLen, cancellationToken);
+        return WriteStringLong(this, async, s, byteLen, cancellationToken);
 
-        static async Task WriteStringLong(NpgsqlWriteBuffer buffer, bool async, string s, int charLen, int byteLen, CancellationToken cancellationToken)
+        static async Task WriteStringLong(NpgsqlWriteBuffer buffer, bool async, string s, int byteLen, CancellationToken cancellationToken)
         {
             Debug.Assert(byteLen > buffer.WriteSpaceLeft);
             if (byteLen <= buffer.Size)
             {
                 // String can fit entirely in an empty buffer. Flush and retry rather than
-                // going into the partial writing flow below (which requires ToCharArray())
+                // going into the partial writing flow below
                 await buffer.Flush(async, cancellationToken).ConfigureAwait(false);
-                buffer.WriteString(s, charLen);
+                buffer.WriteString(s);
             }
             else
             {
-                var charPos = 0;
-                while (true)
+                var encoder = buffer._textEncoder;
+                encoder.Reset();
+                var data = s.AsMemory();
+                var minBufferSize = buffer.TextEncoding.GetMaxByteCount(1);
+
+                bool completed;
+                do
                 {
-                    buffer.WriteStringChunked(s, charPos, charLen - charPos, true, out var charsUsed, out var completed);
-                    if (completed)
-                        break;
-                    await buffer.Flush(async, cancellationToken).ConfigureAwait(false);
-                    charPos += charsUsed;
-                }
+                    if (buffer.WriteSpaceLeft < minBufferSize)
+                        await buffer.Flush(async, cancellationToken).ConfigureAwait(false);
+                    encoder.Convert(data.Span, buffer.Span, flush: true, out var charsUsed, out var bytesUsed, out completed);
+                    data = data.Slice(charsUsed);
+                    buffer.WritePosition += bytesUsed;
+                } while (!completed);
             }
         }
     }
 
-    public void WriteString(string s, int len = 0)
+    public void WriteString(string s)
     {
         Debug.Assert(TextEncoding.GetByteCount(s) <= WriteSpaceLeft);
-        WritePosition += TextEncoding.GetBytes(s, 0, len == 0 ? s.Length : len, Buffer, WritePosition);
+        WritePosition += TextEncoding.GetBytes(s, 0, s.Length, Buffer, WritePosition);
     }
 
     public void WriteBytes(ReadOnlySpan<byte> buf)
@@ -421,30 +428,6 @@ sealed class NpgsqlWriteBuffer : IDisposable
         }
     }
 
-    public async Task WriteStreamRaw(Stream stream, int count, bool async, CancellationToken cancellationToken = default)
-    {
-        while (count > 0)
-        {
-            if (WriteSpaceLeft == 0)
-                await Flush(async, cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var read = async
-                    ? await stream.ReadAsync(Buffer, WritePosition, Math.Min(WriteSpaceLeft, count), cancellationToken).ConfigureAwait(false)
-                    : stream.Read(Buffer, WritePosition, Math.Min(WriteSpaceLeft, count));
-                if (read == 0)
-                    throw new EndOfStreamException();
-                WritePosition += read;
-                count -= read;
-            }
-            catch (Exception e)
-            {
-                throw Connector.Break(new NpgsqlException("Exception while writing to stream", e));
-            }
-        }
-        Debug.Assert(count == 0);
-    }
-
     public void WriteNullTerminatedString(string s)
     {
         AssertASCIIOnly(s);
@@ -459,47 +442,6 @@ sealed class NpgsqlWriteBuffer : IDisposable
         Debug.Assert(WriteSpaceLeft >= s.Length + 1);
         WriteBytes(s);
         WriteByte(0);
-    }
-
-    #endregion
-
-    #region Write Complex
-
-    internal void WriteStringChunked(char[] chars, int charIndex, int charCount,
-        bool flush, out int charsUsed, out bool completed)
-    {
-        if (WriteSpaceLeft < _textEncoder.GetByteCount(chars, charIndex, char.IsHighSurrogate(chars[charIndex]) ? 2 : 1, flush: false))
-        {
-            charsUsed = 0;
-            completed = false;
-            return;
-        }
-
-        _textEncoder.Convert(chars, charIndex, charCount, Buffer, WritePosition, WriteSpaceLeft,
-            flush, out charsUsed, out var bytesUsed, out completed);
-        WritePosition += bytesUsed;
-    }
-
-    internal unsafe void WriteStringChunked(string s, int charIndex, int charCount,
-        bool flush, out int charsUsed, out bool completed)
-    {
-        int bytesUsed;
-
-        fixed (char* sPtr = s)
-        fixed (byte* bufPtr = Buffer)
-        {
-            if (WriteSpaceLeft < _textEncoder.GetByteCount(sPtr + charIndex, char.IsHighSurrogate(*(sPtr + charIndex)) ? 2 : 1, flush: false))
-            {
-                charsUsed = 0;
-                completed = false;
-                return;
-            }
-
-            _textEncoder.Convert(sPtr + charIndex, charCount, bufPtr + WritePosition, WriteSpaceLeft,
-                flush, out charsUsed, out bytesUsed, out completed);
-        }
-
-        WritePosition += bytesUsed;
     }
 
     #endregion

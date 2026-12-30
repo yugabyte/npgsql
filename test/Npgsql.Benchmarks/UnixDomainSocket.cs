@@ -1,9 +1,9 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using BenchmarkDotNet.Attributes;
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
 public class UnixDomainSocket
 {
@@ -32,6 +32,13 @@ public class UnixDomainSocket
         _unixConn.Open();
         _unixCmd = new NpgsqlCommand("SELECT @p", _unixConn);
         _unixCmd.Parameters.AddWithValue("p", new string('x', 10000));
+    }
+
+    [GlobalCleanup]
+    public void Cleanup()
+    {
+        _tcpipConn.Dispose();
+        _unixConn.Dispose();
     }
 
     [Benchmark(Baseline = true)]

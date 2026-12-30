@@ -1,25 +1,23 @@
-﻿using System;
+using System;
 using System.Data;
+using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal;
-using Npgsql.Tests.Support;
-using Npgsql.Util;
+using YBNpgsql.Internal;
+using YBNpgsql.Tests.Support;
+using YBNpgsql.Util;
 using NUnit.Framework;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
 // ReSharper disable MethodHasAsyncOverload
 // ReSharper disable UseAwaitUsing
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
-public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingTestBase(multiplexingMode)
+public class TransactionTests : TestBase
 {
     [Test, Description("Basic insert within a committed transaction")]
     public async Task Commit([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
 
@@ -37,18 +35,12 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
             Assert.That(await conn.ExecuteScalarAsync($"SELECT COUNT(*) FROM {table}"), Is.EqualTo(1));
         }
 
-        // With multiplexing we can't assume that disposed NpgsqlTransaction will throw ObjectDisposedException
-        // Because disposed NpgsqlTransaction might be reused by another thread
-        if (!IsMultiplexing)
-            Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
+        Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
     }
 
     [Test, Description("Basic insert within a committed transaction")]
     public async Task CommitAsync([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
 
@@ -66,18 +58,12 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
             Assert.That(await conn.ExecuteScalarAsync($"SELECT COUNT(*) FROM {table}"), Is.EqualTo(1));
         }
 
-        // With multiplexing we can't assume that disposed NpgsqlTransaction will throw ObjectDisposedException
-        // Because disposed NpgsqlTransaction might be reused by another thread
-        if (!IsMultiplexing)
-            Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
+        Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
     }
 
     [Test, Description("Basic insert within a rolled back transaction")]
     public async Task Rollback([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
 
@@ -95,18 +81,12 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
             Assert.That(await conn.ExecuteScalarAsync($"SELECT COUNT(*) FROM {table}"), Is.EqualTo(0));
         }
 
-        // With multiplexing we can't assume that disposed NpgsqlTransaction will throw ObjectDisposedException
-        // Because disposed NpgsqlTransaction might be reused by another thread
-        if (!IsMultiplexing)
-            Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
+        Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
     }
 
     [Test, Description("Basic insert within a rolled back transaction")]
     public async Task RollbackAsync([Values(PrepareOrNot.NotPrepared, PrepareOrNot.Prepared)] PrepareOrNot prepare)
     {
-        if (prepare == PrepareOrNot.Prepared && IsMultiplexing)
-            return;
-
         await using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
 
@@ -124,10 +104,7 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
             Assert.That(await conn.ExecuteScalarAsync($"SELECT COUNT(*) FROM {table}"), Is.EqualTo(0));
         }
 
-        // With multiplexing we can't assume that disposed NpgsqlTransaction will throw ObjectDisposedException
-        // Because disposed NpgsqlTransaction might be reused by another thread
-        if (!IsMultiplexing)
-            Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
+        Assert.That(() => tx.Connection, Throws.Exception.TypeOf<ObjectDisposedException>());
     }
 
     [Test, Description("Dispose a transaction in progress, should roll back")]
@@ -226,6 +203,55 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
         Assert.That(() => conn.BeginTransaction(IsolationLevel.Chaos), Throws.Exception.TypeOf<NotSupportedException>());
     }
 
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/867")]
+    public async Task ReadOnly_option()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using (var tx = conn.BeginTransaction(IsolationLevel.Unspecified, NpgsqlTransactionOptions.ReadOnly))
+        {
+            Assert.That(conn.ExecuteScalar("SHOW transaction_read_only"), Is.EqualTo("on"));
+            Assert.That(() => conn.ExecuteNonQuery("CREATE TABLE not_allowed ()"),
+                Throws.Exception.TypeOf<PostgresException>()
+                    .With.Property(nameof(PostgresException.SqlState)).EqualTo(PostgresErrorCodes.ReadOnlySqlTransaction));
+            await tx.RollbackAsync();
+        }
+
+        await using (var tx = conn.BeginTransaction(IsolationLevel.Unspecified, NpgsqlTransactionOptions.None))
+            Assert.That(conn.ExecuteScalar("SHOW transaction_read_only"), Is.EqualTo("off"));
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/867")]
+    public async Task ReadOnly_option_async()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync(IsolationLevel.Unspecified, NpgsqlTransactionOptions.ReadOnly);
+        Assert.That(await conn.ExecuteScalarAsync("SHOW transaction_read_only"), Is.EqualTo("on"));
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/867")]
+    public async Task ReadOnly_and_Deferrable_options_with_isolation_level()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var tx = conn.BeginTransaction(
+            IsolationLevel.Serializable, NpgsqlTransactionOptions.ReadOnly | NpgsqlTransactionOptions.Deferrable);
+
+        Assert.That(conn.ExecuteScalar("SHOW TRANSACTION ISOLATION LEVEL"), Is.EqualTo("serializable"));
+        Assert.That(conn.ExecuteScalar("SHOW transaction_read_only"), Is.EqualTo("on"));
+        Assert.That(conn.ExecuteScalar("SHOW transaction_deferrable"), Is.EqualTo("on"));
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/867")]
+    public async Task ReadOnly_and_Deferrable_options_with_isolation_level_async()
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync(
+            IsolationLevel.Serializable, NpgsqlTransactionOptions.ReadOnly | NpgsqlTransactionOptions.Deferrable);
+
+        Assert.That(await conn.ExecuteScalarAsync("SHOW TRANSACTION ISOLATION LEVEL"), Is.EqualTo("serializable"));
+        Assert.That(await conn.ExecuteScalarAsync("SHOW transaction_read_only"), Is.EqualTo("on"));
+        Assert.That(await conn.ExecuteScalarAsync("SHOW transaction_deferrable"), Is.EqualTo("on"));
+    }
+
     [Test, Description("Rollback of an already rolled back transaction")]
     public async Task Rollback_twice()
     {
@@ -249,20 +275,11 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
         tx.Rollback();
     }
 
-    [Test, Description("Makes sure that transactions started in SQL work, except in multiplexing")]
+    [Test, Description("Makes sure that transactions started in SQL work")]
     public async Task Via_sql()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: not implemented");
-
         await using var conn = await OpenConnectionAsync();
         var table = await CreateTempTable(conn, "name TEXT");
-
-        if (IsMultiplexing)
-        {
-            Assert.That(async () => await conn.ExecuteNonQueryAsync("BEGIN"), Throws.Exception.TypeOf<NotSupportedException>());
-            return;
-        }
 
         await conn.ExecuteNonQueryAsync("BEGIN");
         await conn.ExecuteNonQueryAsync($"INSERT INTO {table} (name) VALUES ('X')");
@@ -356,9 +373,6 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/555")]
     public async Task Transaction_on_recycled_connection()
     {
-        if (IsMultiplexing)
-            Assert.Ignore("Multiplexing: fails");
-
         // Use application name to make sure we have our very own private connection pool
         await using var conn = new NpgsqlConnection(ConnectionString + $";Application Name={GetUniqueIdentifier(nameof(Transaction_on_recycled_connection))}");
         conn.Open();
@@ -429,6 +443,16 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
         tx.Rollback("a;b");
     }
 
+    [Test, Description("A savepoint name that is a reserved word only works quoted")]
+    public async Task Savepoint_named_like_a_reserved_word([Values("user", "select")] string name)
+    {
+        await using var conn = await OpenConnectionAsync();
+        await using var tx = conn.BeginTransaction();
+        tx.Save(name);
+        tx.Rollback(name);
+        tx.Release(name);
+    }
+
     [Test(Description = "Makes sure that creating a savepoint doesn't perform an additional roundtrip, but prepends to the next command")]
     public async Task Savepoint_prepends()
     {
@@ -453,7 +477,7 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
         await conn.ExecuteScalarAsync("SELECT 1");
 
         await pgMock.ExpectSimpleQuery("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        await pgMock.ExpectSimpleQuery("SAVEPOINT foo");
+        await pgMock.ExpectSimpleQuery("SAVEPOINT \"foo\"");
         await pgMock.ExpectExtendedQuery();
     }
 
@@ -507,12 +531,10 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
     public async Task Transaction_not_supported()
     {
         // TODO: rewrite to DataSource
-        if (IsMultiplexing)
-            Assert.Ignore("Need to rethink/redo dummy transaction mode");
 
         var connString = new NpgsqlConnectionStringBuilder(ConnectionString)
         {
-            ApplicationName = nameof(Transaction_not_supported) + IsMultiplexing
+            ApplicationName = nameof(Transaction_not_supported)
         }.ToString();
 
         NpgsqlDatabaseInfo.RegisterFactory(new NoTransactionDatabaseInfoFactory());
@@ -553,45 +575,6 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
                 Assert.That(nextTxId, Is.EqualTo(prevTxId));
             }
         }
-    }
-
-    [Test]
-    [IssueLink("https://github.com/npgsql/npgsql/issues/3248")]
-    // More at #3254
-    public async Task Bug3248_Dispose_transaction_Rollback()
-    {
-        if (!IsMultiplexing)
-            return;
-
-        using var conn = await OpenConnectionAsync();
-        await using (var tx = await conn.BeginTransactionAsync())
-        {
-            Assert.That(conn.Connector, Is.Not.Null);
-            Assert.That(async () => await conn.ExecuteScalarAsync("SELECT * FROM \"unknown_table\"", tx: tx),
-                Throws.Exception.TypeOf<PostgresException>());
-            Assert.That(conn.Connector, Is.Not.Null);
-        }
-
-        Assert.That(conn.Connector, Is.Null);
-    }
-
-    [Test]
-    [IssueLink("https://github.com/npgsql/npgsql/issues/3248")]
-    // More at #3254
-    public async Task Bug3248_Dispose_connection_Rollback()
-    {
-        if (!IsMultiplexing)
-            return;
-
-        var conn = await OpenConnectionAsync();
-        var tx = conn.BeginTransaction();
-        Assert.That(conn.Connector, Is.Not.Null);
-        Assert.That(async () => await conn.ExecuteScalarAsync("SELECT * FROM \"unknown_table\"", tx: tx),
-            Throws.Exception.TypeOf<PostgresException>());
-        Assert.That(conn.Connector, Is.Not.Null);
-
-        await conn.DisposeAsync();
-        Assert.That(conn.Connector, Is.Null);
     }
 
     [Test]
@@ -696,9 +679,6 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
     [Test, IssueLink("https://github.com/npgsql/npgsql/issues/3686")]
     public async Task Bug3686()
     {
-        if (IsMultiplexing)
-            return;
-
         await using var dataSource = CreateDataSource(csb => csb.Pooling = false);
         await using var conn = await dataSource.OpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -713,10 +693,10 @@ public class TransactionTests(MultiplexingMode multiplexingMode) : MultiplexingT
 
     class NoTransactionDatabaseInfoFactory : INpgsqlDatabaseInfoFactory
     {
-        public async Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+        public async Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
         {
             var db = new NoTransactionDatabaseInfo(conn);
-            await db.LoadPostgresInfo(conn, timeout, async);
+            await db.LoadPostgresInfo(conn, timeout, async, cancellationToken);
             return db;
         }
     }

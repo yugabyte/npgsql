@@ -6,10 +6,10 @@ using System.ComponentModel;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using Npgsql.Internal;
-using Npgsql.Replication;
+using YBNpgsql.Internal;
+using YBNpgsql.Replication;
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// Provides a simple way to create and manage the contents of connection strings used by
@@ -480,6 +480,25 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     internal SslNegotiation? UserProvidedSslNegotiation { get; private set; }
 
     /// <summary>
+    /// Controls whether GSS encryption is required, disabled or preferred, depending on server support.
+    /// </summary>
+    [Category("Security")]
+    [Description("Controls whether GSS encryption is required, disabled or preferred, depending on server support.")]
+    [DisplayName("GSS Encryption Mode")]
+    [NpgsqlConnectionStringProperty]
+    public GssEncryptionMode GssEncryptionMode
+    {
+        get => UserProvidedGssEncMode ?? GssEncryptionMode.Prefer;
+        set
+        {
+            UserProvidedGssEncMode = value;
+            SetValue(nameof(GssEncryptionMode), value);
+        }
+    }
+
+    internal GssEncryptionMode? UserProvidedGssEncMode { get; private set; }
+
+    /// <summary>
     /// Location of a client certificate to be sent to the server.
     /// </summary>
     [Category("Security")]
@@ -595,6 +614,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Category("Security")]
     [Description("The Kerberos realm to be used for authentication.")]
     [DisplayName("Include Realm")]
+    [DefaultValue(true)]
     [NpgsqlConnectionStringProperty]
     public bool IncludeRealm
     {
@@ -665,6 +685,24 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     bool _includeErrorDetail;
 
     /// <summary>
+    /// When enabled, failed statements are included on <see cref="NpgsqlException.BatchCommand" />.
+    /// </summary>
+    [Category("Security")]
+    [Description("When enabled, failed batched commands are included on NpgsqlException.BatchCommand.")]
+    [DisplayName("Include Failed Batched Command")]
+    [NpgsqlConnectionStringProperty]
+    public bool IncludeFailedBatchedCommand
+    {
+        get => _includeFailedBatchedCommand;
+        set
+        {
+            _includeFailedBatchedCommand = value;
+            SetValue(nameof(IncludeFailedBatchedCommand), value);
+        }
+    }
+    bool _includeFailedBatchedCommand;
+
+    /// <summary>
     /// Controls whether channel binding is required, disabled or preferred, depending on server support.
     /// </summary>
     [Category("Security")]
@@ -682,6 +720,70 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         }
     }
     ChannelBinding _channelBinding;
+
+    /// <summary>
+    /// Controls the available authentication methods.
+    /// </summary>
+    [Category("Security")]
+    [Description("Controls the available authentication methods.")]
+    [DisplayName("Require Auth")]
+    [NpgsqlConnectionStringProperty]
+    public string? RequireAuth
+    {
+        get => _requireAuth;
+        set
+        {
+            RequireAuthModes = ParseAuthMode(value);
+            _requireAuth = value;
+            SetValue(nameof(RequireAuth), value);
+        }
+    }
+    string? _requireAuth;
+
+    internal RequireAuthMode RequireAuthModes { get; private set; }
+
+    internal static RequireAuthMode ParseAuthMode(string? value)
+    {
+        var modes = value?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (modes is not { Length: > 0 })
+            return RequireAuthMode.All;
+
+        var isNegative = false;
+        RequireAuthMode parsedModes = default;
+        for (var i = 0; i < modes.Length; i++)
+        {
+            var mode = modes[i];
+            var modeToParse = mode.AsSpan();
+            if (mode.StartsWith('!'))
+            {
+                if (i > 0 && !isNegative)
+                    throw new ArgumentException("Mixing both positive and negative authentication methods is not supported");
+
+                modeToParse = modeToParse.Slice(1);
+                isNegative = true;
+            }
+            else
+            {
+                if (i > 0 && isNegative)
+                    throw new ArgumentException("Mixing both positive and negative authentication methods is not supported");
+            }
+
+            // Explicitly disallow 'All' as libpq doesn't have it
+            if (!Enum.TryParse<RequireAuthMode>(modeToParse, out var parsedMode) || parsedMode == RequireAuthMode.All)
+                throw new ArgumentException($"Unable to parse authentication method \"{modeToParse}\"");
+
+            parsedModes |= parsedMode;
+        }
+
+        var allowedModes = isNegative
+            ? (RequireAuthMode)(RequireAuthMode.All - parsedModes)
+            : parsedModes;
+
+        if (allowedModes == default)
+            throw new ArgumentException($"No authentication method is allowed. Check \"{nameof(RequireAuth)}\" in connection string.");
+
+        return allowedModes;
+    }
 
     #endregion
 
@@ -904,13 +1006,13 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     {
         get => TargetSessionAttributesParsed switch
         {
-            Npgsql.TargetSessionAttributes.Any           => "any",
-            Npgsql.TargetSessionAttributes.Primary       => "primary",
-            Npgsql.TargetSessionAttributes.Standby       => "standby",
-            Npgsql.TargetSessionAttributes.PreferPrimary => "prefer-primary",
-            Npgsql.TargetSessionAttributes.PreferStandby => "prefer-standby",
-            Npgsql.TargetSessionAttributes.ReadWrite     => "read-write",
-            Npgsql.TargetSessionAttributes.ReadOnly      => "read-only",
+            YBNpgsql.TargetSessionAttributes.Any           => "any",
+            YBNpgsql.TargetSessionAttributes.Primary       => "primary",
+            YBNpgsql.TargetSessionAttributes.Standby       => "standby",
+            YBNpgsql.TargetSessionAttributes.PreferPrimary => "prefer-primary",
+            YBNpgsql.TargetSessionAttributes.PreferStandby => "prefer-standby",
+            YBNpgsql.TargetSessionAttributes.ReadWrite     => "read-write",
+            YBNpgsql.TargetSessionAttributes.ReadOnly      => "read-only",
             null => null,
 
             _ => throw new ArgumentException($"Unhandled enum value '{TargetSessionAttributesParsed}'")
@@ -918,7 +1020,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
 
         set
         {
-            TargetSessionAttributesParsed = value is null ? null : ParseTargetSessionAttributes(value);
+            TargetSessionAttributesParsed = value is null ? null : ParseTargetSessionAttributes(value.ToLowerInvariant());
             SetValue(nameof(TargetSessionAttributes), value);
         }
     }
@@ -928,13 +1030,13 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     internal static TargetSessionAttributes ParseTargetSessionAttributes(string s)
         => s switch
         {
-            "any"            => Npgsql.TargetSessionAttributes.Any,
-            "primary"        => Npgsql.TargetSessionAttributes.Primary,
-            "standby"        => Npgsql.TargetSessionAttributes.Standby,
-            "prefer-primary" => Npgsql.TargetSessionAttributes.PreferPrimary,
-            "prefer-standby" => Npgsql.TargetSessionAttributes.PreferStandby,
-            "read-write"     => Npgsql.TargetSessionAttributes.ReadWrite,
-            "read-only"      => Npgsql.TargetSessionAttributes.ReadOnly,
+            "any"            => YBNpgsql.TargetSessionAttributes.Any,
+            "primary"        => YBNpgsql.TargetSessionAttributes.Primary,
+            "standby"        => YBNpgsql.TargetSessionAttributes.Standby,
+            "prefer-primary" => YBNpgsql.TargetSessionAttributes.PreferPrimary,
+            "prefer-standby" => YBNpgsql.TargetSessionAttributes.PreferStandby,
+            "read-write"     => YBNpgsql.TargetSessionAttributes.ReadWrite,
+            "read-only"      => YBNpgsql.TargetSessionAttributes.ReadOnly,
 
             _ => throw new ArgumentException($"TargetSessionAttributes contains an invalid value '{s}'")
         };
@@ -946,7 +1048,8 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Description("Enables balancing between multiple hosts by round-robin.")]
     [DisplayName("Load Balance Hosts")]
     [NpgsqlConnectionStringProperty]
-    public bool LoadBalanceHosts
+    [DefaultValue(LoadBalanceHosts.False)]
+    public LoadBalanceHosts LoadBalanceHosts
     {
         get => _loadBalanceHosts;
         set
@@ -955,7 +1058,80 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
             SetValue(nameof(LoadBalanceHosts), value);
         }
     }
-    bool _loadBalanceHosts;
+    LoadBalanceHosts _loadBalanceHosts;
+
+    /// <summary>
+    /// Enables balancing between multiple hosts by round-robin in a specified topology
+    /// </summary>
+    [Category("Failover and load balancing")]
+    [Description("Enables balancing between multiple hosts by round-robin in a topology.")]
+    [DisplayName("Topology Keys")]
+    [NpgsqlConnectionStringProperty]
+    public string? TopologyKeys
+    {
+        get => _topologyKeys;
+        set
+        {
+            _topologyKeys = value;
+            SetValue(nameof(TopologyKeys), value);
+        }
+    }
+    string? _topologyKeys;
+
+    /// <summary>
+    /// Sets the refresh interval for the yb_servers()
+    /// </summary>
+    [Category("Failover and load balancing")]
+    [Description("Sets the refresh interval for the yb_servers()")]
+    [DisplayName("YB Servers Refresh Interval")]
+    [NpgsqlConnectionStringProperty]
+    public double YBServersRefreshInterval
+    {
+        get => _ybServersRefreshInterval;
+        set
+        {
+            _ybServersRefreshInterval = value;
+            SetValue(nameof(YBServersRefreshInterval), value);
+        }
+    }
+    double _ybServersRefreshInterval;
+
+    /// <summary>
+    /// Sets the reconnect time for failed hosts
+    /// </summary>
+    [Category("Failover and load balancing")]
+    [Description("Sets the reconnect time for failed hosts")]
+    [DisplayName("Failed Host Reconnect Delay Secs")]
+    [NpgsqlConnectionStringProperty]
+    public double FailedHostReconnectDelaySecs
+    {
+        get => _failedHostReconnectDelaySecs;
+        set
+        {
+            _failedHostReconnectDelaySecs = value;
+            SetValue(nameof(FailedHostReconnectDelaySecs), value);
+        }
+    }
+    double _failedHostReconnectDelaySecs;
+
+    /// <summary>
+    /// If set to true the connections do not go to the rest of the cluster when all the nodes in region specified by topology keys are down
+    /// </summary>
+    [Category("Failover and load balancing")]
+    [Description("Determines if fallback should be done on rest of the cluster")]
+    [DisplayName("FallBack To Topology Keys Only")]
+    [DefaultValue(false)]
+    [NpgsqlConnectionStringProperty]
+    public bool FallBackToTopologyKeysOnly
+    {
+        get => _fallBackToTopologyKeysOnly;
+        set
+        {
+            _fallBackToTopologyKeysOnly = value;
+            SetValue(nameof(FallBackToTopologyKeysOnly), value);
+        }
+    }
+    bool _fallBackToTopologyKeysOnly;
 
     /// <summary>
     /// Controls for how long the host's cached state will be considered as valid.
@@ -1263,50 +1439,6 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
 
     #endregion
 
-    #region Multiplexing
-
-    /// <summary>
-    /// Enables multiplexing, which allows more efficient use of connections.
-    /// </summary>
-    [Category("Multiplexing")]
-    [Description("Enables multiplexing, which allows more efficient use of connections.")]
-    [DisplayName("Multiplexing")]
-    [NpgsqlConnectionStringProperty]
-    [DefaultValue(false)]
-    public bool Multiplexing
-    {
-        get => _multiplexing;
-        set
-        {
-            _multiplexing = value;
-            SetValue(nameof(Multiplexing), value);
-        }
-    }
-    bool _multiplexing;
-
-    /// <summary>
-    /// When multiplexing is enabled, determines the maximum number of outgoing bytes to buffer before
-    /// flushing to the network.
-    /// </summary>
-    [Category("Multiplexing")]
-    [Description("When multiplexing is enabled, determines the maximum number of outgoing bytes to buffer before " +
-                 "flushing to the network.")]
-    [DisplayName("Write Coalescing Buffer Threshold Bytes")]
-    [NpgsqlConnectionStringProperty]
-    [DefaultValue(1000)]
-    public int WriteCoalescingBufferThresholdBytes
-    {
-        get => _writeCoalescingBufferThresholdBytes;
-        set
-        {
-            _writeCoalescingBufferThresholdBytes = value;
-            SetValue(nameof(WriteCoalescingBufferThresholdBytes), value);
-        }
-    }
-    int _writeCoalescingBufferThresholdBytes;
-
-    #endregion
-
     #region Properties - Obsolete
 
     /// <summary>
@@ -1316,7 +1448,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Description("Load table composite type definitions, and not just free-standing composite types.")]
     [DisplayName("Load Table Composites")]
     [NpgsqlConnectionStringProperty]
-    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes for more information.")]
+    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes at https://www.npgsql.org/doc/release-notes/9.0.html#obsoleted-the-server-compatibility-mode-and-load-table-composites-connection-string-parameters for more information.")]
     public bool LoadTableComposites
     {
         get => _loadTableComposites;
@@ -1335,7 +1467,7 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     [Description("A compatibility mode for special PostgreSQL server types.")]
     [DisplayName("Server Compatibility Mode")]
     [NpgsqlConnectionStringProperty]
-    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes for more information.")]
+    [Obsolete("Specifying type loading options through the connection string is obsolete, use the DataSource builder instead. See the 9.0 release notes at https://www.npgsql.org/doc/release-notes/9.0.html#obsoleted-the-server-compatibility-mode-and-load-table-composites-connection-string-parameters for more information.")]
     public ServerCompatibilityMode ServerCompatibilityMode
     {
         // Physical replication connections don't allow regular queries, so we can't load types from PG
@@ -1347,6 +1479,86 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         }
     }
     ServerCompatibilityMode _serverCompatibilityMode;
+
+    /// <summary>
+    /// Enables running the discard sequences sql during reset.
+    /// </summary>
+    [Category("Compatibility")]
+    [Description("Enables running the discard sequences sql during reset")]
+    [DisplayName("Enable Discard Sequences")]
+    [DefaultValue(true)]
+    [NpgsqlConnectionStringProperty]
+    public bool EnableDiscardSequences
+    {
+        get => _enablediscardsequences;
+        set
+        {
+            _enablediscardsequences = value;
+            SetValue(nameof(EnableDiscardSequences), value);
+        }
+    }
+    bool _enablediscardsequences;
+
+    /// <summary>
+    /// Enables running the discard sequences sql during reset.
+    /// </summary>
+    [Category("Compatibility")]
+    [Description("Enables running the discard temp sql during reset")]
+    [DisplayName("Enable Discard Temp")]
+    [DefaultValue(true)]
+    [NpgsqlConnectionStringProperty]
+    public bool EnableDiscardTemp
+    {
+        get => _enablediscardtemp;
+        set
+        {
+            _enablediscardtemp = value;
+            SetValue(nameof(EnableDiscardTemp), value);
+        }
+    }
+    bool _enablediscardtemp;
+
+    /// <summary>
+    /// Enables running the discard sequences sql during reset.
+    /// </summary>
+    [Category("Compatibility")]
+    [Description("Enables running the Close All sql during reset")]
+    [DisplayName("Enable Close All")]
+    [DefaultValue(true)]
+    [NpgsqlConnectionStringProperty]
+    public bool EnableCloseAll
+    {
+        get => _enablecloseall;
+        set
+        {
+            _enablecloseall = value;
+            SetValue(nameof(EnableCloseAll), value);
+        }
+    }
+    bool _enablecloseall;
+
+    /// <summary>
+    /// Enables running the discard sequences sql during reset.
+    /// </summary>
+    [Category("Compatibility")]
+    [Description("Enables running the Discard All sql during reset")]
+    [DisplayName("Enable Discard All")]
+    [DefaultValue(true)]
+    [NpgsqlConnectionStringProperty]
+    public bool EnableDiscardAll
+    {
+        get => _enablediscardall;
+        set
+        {
+            _enablediscardall = value;
+            SetValue(nameof(EnableDiscardAll), value);
+        }
+    }
+    bool _enablediscardall;
+
+    #endregion
+
+    #region Properties - Obsolete
 
     /// <summary>
     /// Whether to trust the server certificate without validating it.
@@ -1398,15 +1610,13 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
     internal void PostProcessAndValidate()
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Host);
-        if (Multiplexing && !Pooling)
-            throw new ArgumentException("Pooling must be on to use multiplexing");
         if (SslNegotiation == SslNegotiation.Direct && SslMode is not SslMode.Require and not SslMode.VerifyCA and not SslMode.VerifyFull)
             throw new ArgumentException("SSL Mode has to be Require or higher to be used with direct SSL Negotiation");
 
         if (!Host.Contains(','))
         {
             if (TargetSessionAttributesParsed is not null &&
-                TargetSessionAttributesParsed != Npgsql.TargetSessionAttributes.Any)
+                TargetSessionAttributesParsed != YBNpgsql.TargetSessionAttributes.Any)
             {
                 throw new NotSupportedException("Target Session Attributes other then Any is only supported with multiple hosts");
             }
@@ -1572,9 +1782,22 @@ public sealed partial class NpgsqlConnectionStringBuilder : DbConnectionStringBu
         foreach (var value in propertyDescriptors.Values)
         {
             var d = (PropertyDescriptor)value;
+            var isConnectionStringProperty = false;
+            var isObsolete = false;
             foreach (var attribute in d.Attributes)
-                if (attribute is NpgsqlConnectionStringPropertyAttribute or ObsoleteAttribute)
-                    toRemove.Add(d);
+            {
+                if (attribute is NpgsqlConnectionStringPropertyAttribute)
+                {
+                    isConnectionStringProperty = true;
+                }
+                else if (attribute is ObsoleteAttribute)
+                {
+                    isObsolete = true;
+                }
+            }
+
+            if (!isConnectionStringProperty || isObsolete)
+                toRemove.Add(d);
         }
 
         foreach (var o in toRemove)
@@ -1662,6 +1885,25 @@ public enum SslNegotiation
 }
 
 /// <summary>
+/// Specifies how to manage GSS encryption.
+/// </summary>
+public enum GssEncryptionMode
+{
+    /// <summary>
+    /// GSS encryption is disabled. If the server requires GSS encryption, the connection will fail.
+    /// </summary>
+    Disable,
+    /// <summary>
+    /// Prefer GSS encrypted connections if the server allows them, but allow connections without GSS encryption.
+    /// </summary>
+    Prefer,
+    /// <summary>
+    /// Fail the connection if the server doesn't support GSS encryption.
+    /// </summary>
+    Require
+}
+
+/// <summary>
 /// Specifies how to manage channel binding.
 /// </summary>
 public enum ChannelBinding
@@ -1733,6 +1975,77 @@ enum ReplicationMode
     /// Logical replication enabled
     /// </summary>
     Logical
+}
+
+/// <summary>
+///
+/// </summary>
+public enum LoadBalanceHosts
+{
+    /// <summary>
+    ///
+    /// </summary>
+    False,
+    /// <summary>
+    ///
+    /// </summary>
+    OnlyRR,
+    /// <summary>
+    ///
+    /// </summary>
+    OnlyPrimary,
+    /// <summary>
+    ///
+    /// </summary>
+    PreferRR,
+    /// <summary>
+    ///
+    /// </summary>
+    PreferPrimary,
+    /// <summary>
+    ///
+    /// </summary>
+    Any,
+    /// <summary>
+    ///
+    /// </summary>
+    True
+}
+
+/// <summary>
+/// Specifies which authentication methods are supported.
+/// </summary>
+[Flags]
+enum RequireAuthMode
+{
+    /// <summary>
+    /// Plaintext password.
+    /// </summary>
+    Password = 1,
+    /// <summary>
+    /// MD5 hashed password.
+    /// </summary>
+    MD5 = 2,
+    /// <summary>
+    /// Kerberos.
+    /// </summary>
+    GSS = 4,
+    /// <summary>
+    /// Windows SSPI.
+    /// </summary>
+    SSPI = 8,
+    /// <summary>
+    /// SASL.
+    /// </summary>
+    ScramSHA256 = 16,
+    /// <summary>
+    /// No authentication exchange.
+    /// </summary>
+    None = 32,
+    /// <summary>
+    /// All authentication methods. For internal use.
+    /// </summary>
+    All = Password | MD5 | GSS | SSPI | ScramSHA256 | None
 }
 
 #endregion

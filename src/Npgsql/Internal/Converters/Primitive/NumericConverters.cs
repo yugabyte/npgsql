@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 // ReSharper disable once CheckNamespace
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class BigIntegerNumericConverter : PgStreamingConverter<BigInteger>
 {
@@ -13,6 +13,9 @@ sealed class BigIntegerNumericConverter : PgStreamingConverter<BigInteger>
 
     public override BigInteger Read(PgReader reader)
     {
+        if (reader.ShouldBuffer(sizeof(short)))
+            reader.Buffer(sizeof(short));
+
         var digitCount = reader.ReadInt16();
         short[]? digitsFromPool = null;
         var digits = (digitCount <= StackAllocByteThreshold / sizeof(short)
@@ -31,13 +34,15 @@ sealed class BigIntegerNumericConverter : PgStreamingConverter<BigInteger>
     {
         // If we don't need a read and can read buffered we delegate to our sync read method which won't do IO in such a case.
         if (!reader.ShouldBuffer(reader.CurrentRemaining))
-            Read(reader);
+            return new(Read(reader));
 
         return AsyncCore(reader, cancellationToken);
 
         static async ValueTask<BigInteger> AsyncCore(PgReader reader, CancellationToken cancellationToken)
         {
-            await reader.BufferAsync(PgNumeric.GetByteCount(0), cancellationToken).ConfigureAwait(false);
+            if (reader.ShouldBuffer(sizeof(short)))
+                await reader.BufferAsync(sizeof(short), cancellationToken).ConfigureAwait(false);
+
             var digitCount = reader.ReadInt16();
             var digits = new ArraySegment<short>(ArrayPool<short>.Shared.Rent(digitCount), 0, digitCount);
             var value = ConvertTo(await NumericConverter.ReadAsync(reader, digits, cancellationToken).ConfigureAwait(false));
@@ -48,7 +53,7 @@ sealed class BigIntegerNumericConverter : PgStreamingConverter<BigInteger>
         }
     }
 
-    public override Size GetSize(SizeContext context, BigInteger value, ref object? writeState) =>
+    protected override Size BindValue(in BindContext context, BigInteger value, ref object? writeState) =>
         PgNumeric.GetByteCount(PgNumeric.GetDigitCount(value));
 
     public override void Write(PgWriter writer, BigInteger value)
@@ -62,7 +67,7 @@ sealed class BigIntegerNumericConverter : PgStreamingConverter<BigInteger>
 
     public override ValueTask WriteAsync(PgWriter writer, BigInteger value, CancellationToken cancellationToken = default)
     {
-        if (writer.ShouldFlush(writer.Current.Size))
+        if (writer.ShouldFlush(writer.Current.Size.Value))
             return AsyncCore(writer, value, cancellationToken);
 
         // If we don't need a flush and can write buffered we delegate to our sync write method which won't flush in such a case.
@@ -86,14 +91,11 @@ sealed class DecimalNumericConverter<T> : PgBufferedConverter<T> where T : INumb
 {
     const int StackAllocByteThreshold = 64 * sizeof(uint);
 
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
         // This upper bound would already cause an overflow exception in the builder, no need to do + 1.
-        bufferRequirements = BufferRequirements.Create(Size.CreateUpperBound(NumericConverter.DecimalBasedMaxByteCount));
-        return format is DataFormat.Binary;
-    }
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.Create(Size.CreateUpperBound(NumericConverter.DecimalBasedMaxByteCount)) };
 
-    protected override T ReadCore(PgReader reader)
+    public override T Read(PgReader reader)
     {
         var digitCount = reader.ReadInt16();
         var digits = stackalloc short[StackAllocByteThreshold / sizeof(short)].Slice(0, digitCount);;
@@ -101,7 +103,7 @@ sealed class DecimalNumericConverter<T> : PgBufferedConverter<T> where T : INumb
         return value;
     }
 
-    public override Size GetSize(SizeContext context, T value, ref object? writeState) =>
+    protected override Size BindValue(in BindContext context, T value, ref object? writeState) =>
         PgNumeric.GetByteCount(default(T) switch
         {
             _ when typeof(decimal) == typeof(T) => PgNumeric.GetDigitCount((decimal)(object)value),
@@ -115,7 +117,7 @@ sealed class DecimalNumericConverter<T> : PgBufferedConverter<T> where T : INumb
             _ => throw new NotSupportedException()
         });
 
-    protected override void WriteCore(PgWriter writer, T value)
+    public override void Write(PgWriter writer, T value)
     {
         // We don't know how many digits we need so we allocate enough for the builder to use.
         Span<short> destination = stackalloc short[PgNumeric.Builder.MaxDecimalNumericDigits];
@@ -132,7 +134,7 @@ sealed class DecimalNumericConverter<T> : PgBufferedConverter<T> where T : INumb
 
 static class NumericConverter
 {
-    public static int DecimalBasedMaxByteCount = PgNumeric.GetByteCount(PgNumeric.Builder.MaxDecimalNumericDigits);
+    public static readonly int DecimalBasedMaxByteCount = PgNumeric.GetByteCount(PgNumeric.Builder.MaxDecimalNumericDigits);
 
     public static PgNumeric.Builder Read(PgReader reader, Span<short> digits)
     {
@@ -161,7 +163,7 @@ static class NumericConverter
         var sign = reader.ReadInt16();
         var scale = reader.ReadInt16();
         var array = digits.Array!;
-        for (var i = digits.Offset; i < array.Length; i++)
+        for (var i = digits.Offset; i < digits.Offset + digits.Count; i++)
         {
             if (reader.ShouldBuffer(sizeof(short)))
                 await reader.BufferAsync(sizeof(short), cancellationToken).ConfigureAwait(false);

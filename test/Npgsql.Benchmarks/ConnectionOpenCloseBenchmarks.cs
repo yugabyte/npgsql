@@ -1,14 +1,12 @@
-﻿using BenchmarkDotNet.Attributes;
-using BenchmarkDotNet.Columns;
-using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Attributes;
 using Microsoft.Data.SqlClient;
 
 // ReSharper disable UnusedMember.Global
 // ReSharper disable MemberCanBePrivate.Global
 
-namespace Npgsql.Benchmarks;
+namespace YBNpgsql.Benchmarks;
 
-[Config(typeof(Config))]
+[OperationsPerSecond]
 public class ConnectionOpenCloseBenchmarks
 {
     const string SqlClientConnectionString = @"Data Source=(localdb)\mssqllocaldb";
@@ -163,11 +161,5 @@ public class ConnectionOpenCloseBenchmarks
         for (var i = 0; i < StatementsToSend; i++)
             _nonPooledCmd.ExecuteNonQuery();
         _nonPooledConnection.Close();
-    }
-
-    class Config : ManualConfig
-    {
-        public Config()
-            => AddColumn(StatisticColumn.OperationsPerSecond);
     }
 }

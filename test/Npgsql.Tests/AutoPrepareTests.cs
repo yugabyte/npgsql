@@ -1,12 +1,12 @@
-﻿using NpgsqlTypes;
+using YBNpgsqlTypes;
 using NUnit.Framework;
 using System;
 using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
-using static Npgsql.Tests.TestUtil;
+using static YBNpgsql.Tests.TestUtil;
 
-namespace Npgsql.Tests;
+namespace YBNpgsql.Tests;
 
 public class AutoPrepareTests : TestBase
 {
@@ -430,7 +430,7 @@ AND statement NOT LIKE '%pg_type%'
         {
             await command.ExecuteNonQueryAsync();
             await conn.ExecuteNonQueryAsync($"DROP TABLE {tableName}");
-            Assert.ThrowsAsync<PostgresException>(async () => await command.ExecuteNonQueryAsync());
+            await Assert.ThrowsAsync<PostgresException>(async () => await command.ExecuteNonQueryAsync());
         }
 
         await conn.ExecuteNonQueryAsync($"CREATE TABLE {tableName} (id integer)");
@@ -505,7 +505,7 @@ LANGUAGE 'plpgsql';
         // We expect error 12345. Prior to the error being raised, the SELECT pg_temp.emit_exception will be successfully prepared
         // and the previous _auto1 (SELECT 1) will be successfully closed. However, the subsequent SELECT 4 will not be prepared,
         // and the previous _auto2 (SELECT 2) will not be properly closed. SELECT 4 will then be unprepared.
-        var ex = Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync($"SELECT {funcName}(); SELECT 4"))!;
+        var ex = (await Assert.ThrowsAsync<PostgresException>(async () => await conn.ExecuteNonQueryAsync($"SELECT {funcName}(); SELECT 4")))!;
         Assert.That(ex, Is.TypeOf<PostgresException>().With.Property(nameof(PostgresException.SqlState)).EqualTo("12345"));
 
         // The PreparedStatementManager prioritises replacement of unprepared statements, so we know this will replace SELECT 4 in
@@ -538,6 +538,63 @@ LANGUAGE 'plpgsql';
         await cmd.ExecuteScalarAsync();
     }
 
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6038")]
+    public async Task Auto_prepared_schema_only_correct_schema()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.MaxAutoPrepare = 1;
+            csb.AutoPrepareMinUsages = 5;
+        });
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var table1 = await CreateTempTable(connection, "foo int");
+        var table2 = await CreateTempTable(connection, "bar int");
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"SELECT * FROM {table1}";
+        for (var i = 0; i < 5; i++)
+        {
+            // Make sure we prepare the first query
+            await using (await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly)) { }
+        }
+
+        cmd.CommandText = $"SELECT * FROM {table2}";
+        // The second query will load RowDescription, which is a singleton on NpgsqlConnector
+        // This shouldn't affect the first query, because we create a copy of RowDescription on prepare
+        await using (await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly)) { }
+
+        cmd.CommandText = $"SELECT * FROM {table1}";
+        // If we indeed made a copy of RowDescription on prepare, we should get the column for the first query and not for the second
+        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly | CommandBehavior.KeyInfo);
+        var columns = await reader.GetColumnSchemaAsync();
+        Assert.That(columns.Count, Is.EqualTo(1));
+        Assert.That(columns[0].ColumnName, Is.EqualTo("foo"));
+    }
+
+    [Test]
+    public async Task Auto_prepared_schema_only_replace()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.MaxAutoPrepare = 1;
+            csb.AutoPrepareMinUsages = 5;
+        });
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1";
+        for (var i = 0; i < 5; i++)
+        {
+            await using (await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly)) { }
+        }
+
+        cmd.CommandText = "SELECT 2";
+        for (var i = 0; i < 5; i++)
+        {
+            await using (await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly)) { }
+        }
+    }
+
     [Test]
     public async Task Auto_prepared_statement_invalidation()
     {
@@ -556,11 +613,38 @@ LANGUAGE 'plpgsql';
         await connection.ExecuteNonQueryAsync($"ALTER TABLE {table} RENAME COLUMN foo TO bar");
 
         // Since we've changed the table schema, the next execution of the prepared statement will error with 0A000
-        var exception = Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync())!;
+        var exception = (await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteNonQueryAsync()))!;
         Assert.That(exception.SqlState, Is.EqualTo(PostgresErrorCodes.FeatureNotSupported)); // cached plan must not change result type
 
         // However, Npgsql should invalidate the prepared statement in this case, so the next execution should work
-        Assert.DoesNotThrowAsync(() => command.ExecuteNonQueryAsync());
+        await Assert.DoesNotThrowAsync(() => command.ExecuteNonQueryAsync());
+    }
+
+    [Test, IssueLink("https://github.com/npgsql/npgsql/issues/6432")]
+    public async Task Reuse_batch_with_different_connectors()
+    {
+        await using var dataSource = CreateDataSource(csb =>
+        {
+            csb.MaxAutoPrepare = 10;
+            csb.AutoPrepareMinUsages = 2;
+        });
+        await using var batch = new NpgsqlBatch();
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT 1"));
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        {
+            batch.Connection = connection;
+
+            for (var i = 0; i < 2; i++)
+                await batch.ExecuteNonQueryAsync();
+        }
+
+        dataSource.Clear();
+
+        await using (var connection = await dataSource.OpenConnectionAsync())
+        {
+            batch.Connection = connection;
+            await batch.ExecuteNonQueryAsync();
+        }
     }
 
     void DumpPreparedStatements(NpgsqlConnection conn)

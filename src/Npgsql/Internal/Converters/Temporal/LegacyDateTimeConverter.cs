@@ -1,16 +1,13 @@
 using System;
 
-namespace Npgsql.Internal.Converters;
+namespace YBNpgsql.Internal.Converters;
 
 sealed class LegacyDateTimeConverter(bool dateTimeInfinityConversions, bool timestamp) : PgBufferedConverter<DateTime>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long)) };
 
-    protected override DateTime ReadCore(PgReader reader)
+    public override DateTime Read(PgReader reader)
     {
         if (timestamp)
         {
@@ -23,7 +20,7 @@ sealed class LegacyDateTimeConverter(bool dateTimeInfinityConversions, bool time
             : dateTime.ToLocalTime();
     }
 
-    protected override void WriteCore(PgWriter writer, DateTime value)
+    public override void Write(PgWriter writer, DateTime value)
     {
         if (!timestamp && value.Kind is DateTimeKind.Local)
             value = value.ToUniversalTime();
@@ -34,13 +31,10 @@ sealed class LegacyDateTimeConverter(bool dateTimeInfinityConversions, bool time
 
 sealed class LegacyDateTimeOffsetConverter(bool dateTimeInfinityConversions) : PgBufferedConverter<DateTimeOffset>
 {
-    public override bool CanConvert(DataFormat format, out BufferRequirements bufferRequirements)
-    {
-        bufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long));
-        return format is DataFormat.Binary;
-    }
+    public override ConverterDescriptor GetDescriptor(in DescriptorContext context)
+        => ConverterDescriptor.Invariant with { BufferRequirements = BufferRequirements.CreateFixedSize(sizeof(long)) };
 
-    protected override DateTimeOffset ReadCore(PgReader reader)
+    public override DateTimeOffset Read(PgReader reader)
     {
         var dateTime = PgTimestamp.Decode(reader.ReadInt64(), DateTimeKind.Utc, dateTimeInfinityConversions);
 
@@ -55,6 +49,6 @@ sealed class LegacyDateTimeOffsetConverter(bool dateTimeInfinityConversions) : P
         return dateTime.ToLocalTime();
     }
 
-    protected override void WriteCore(PgWriter writer, DateTimeOffset value)
+    public override void Write(PgWriter writer, DateTimeOffset value)
         => writer.WriteInt64(PgTimestamp.Encode(value.UtcDateTime, dateTimeInfinityConversions));
 }

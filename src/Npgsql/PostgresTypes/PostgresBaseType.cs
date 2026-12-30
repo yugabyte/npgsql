@@ -1,7 +1,7 @@
-﻿
-using Npgsql.Internal.Postgres;
 
-namespace Npgsql.PostgresTypes;
+using YBNpgsql.Internal.Postgres;
+
+namespace YBNpgsql.PostgresTypes;
 
 /// <summary>
 /// Represents a PostgreSQL base data type, which is a simple scalar value.

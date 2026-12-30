@@ -1,14 +1,14 @@
-﻿using System;
+using System;
 using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Npgsql.Tests;
-using Npgsql.Tests.Support;
+using YBNpgsql.Tests.Support;
+using YBNpgsql.Tests;
 using NUnit.Framework;
 
-namespace Npgsql.DependencyInjection.Tests;
+namespace YBNpgsql.DependencyInjection.Tests;
 
 [TestFixture(DataSourceMode.Standard)]
 [TestFixture(DataSourceMode.Slim)]

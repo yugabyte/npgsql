@@ -1,3 +1,4 @@
+using YBNpgsql.Internal.Postgres;
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -7,11 +8,11 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql.Internal.Postgres;
 
-namespace Npgsql.Internal;
+namespace YBNpgsql.Internal;
 
 enum FlushMode
 {
@@ -21,7 +22,7 @@ enum FlushMode
 }
 
 // A streaming alternative to a System.IO.Stream, instead based on the preferable IBufferWriter.
-interface IStreamingWriter<T>: IBufferWriter<T>
+interface IStreamingWriter<T> : IBufferWriter<T>
 {
     void Flush(TimeSpan timeout = default);
     ValueTask FlushAsync(CancellationToken cancellationToken = default);
@@ -105,10 +106,18 @@ public sealed class PgWriter
 
     ValueMetadata _current;
     NpgsqlDatabaseInfo? _typeCatalog;
+    PgConversionContext _conversionContext = PgConversionContext.Empty;
+
+    /// <summary>
+    /// The conversion context for this writer's connection. Carries connection-scoped session state
+    /// (text encoding today; future ParameterStatus-driven values). Converters needing encoding-aware
+    /// or session-relative state read it here at runtime rather than capturing at construction.
+    /// </summary>
+    public PgConversionContext ConversionContext => _conversionContext;
 
     internal PgWriter(IBufferWriter<byte> writer) => _writer = writer;
 
-    internal PgWriter Init(NpgsqlDatabaseInfo typeCatalog, FlushMode flushMode = FlushMode.None)
+    internal PgWriter Init(NpgsqlDatabaseInfo typeCatalog, PgConversionContext? conversionContext = null, FlushMode flushMode = FlushMode.None)
     {
         if (_pos != _offset)
             ThrowHelper.ThrowInvalidOperationException("Invalid concurrent use or PgWriter was not committed properly, PgWriter still has uncommitted bytes.");
@@ -116,6 +125,9 @@ public sealed class PgWriter
         // Elide write barrier if we can.
         if (!ReferenceEquals(_typeCatalog, typeCatalog))
             _typeCatalog = typeCatalog;
+        var newConversionContext = conversionContext ?? PgConversionContext.Empty;
+        if (!ReferenceEquals(_conversionContext, newConversionContext))
+            _conversionContext = newConversionContext;
 
         FlushMode = flushMode;
         _totalBytesWritten = 0;
@@ -170,35 +182,49 @@ public sealed class PgWriter
 
     void Advance(int count) => _pos += count;
 
-    internal void Commit(int? expectedByteCount = null)
+    void Commit()
     {
-        _totalBytesWritten += _pos - _offset;
-        _writer.Advance(_pos - _offset);
+        var written = _pos - _offset;
+        _totalBytesWritten += written;
+        _writer.Advance(written);
         _offset = _pos;
-
-        if (expectedByteCount is not null)
-        {
-            var totalBytesWritten = _totalBytesWritten;
-            _totalBytesWritten = 0;
-            if (totalBytesWritten != expectedByteCount)
-                ThrowHelper.ThrowInvalidOperationException($"Bytes written ({totalBytesWritten}) and expected byte count ({expectedByteCount}) don't match.");
-        }
     }
 
-    internal ValueTask BeginWrite(bool async, ValueMetadata current, CancellationToken cancellationToken)
+    internal void CommitAndResetTotal(int expectedByteCount)
     {
-        _current = current;
-        if (ShouldFlush(current.BufferRequirement))
-            return Flush(async, cancellationToken);
+        Commit();
 
-        return new();
+        var totalBytesWritten = _totalBytesWritten;
+        _totalBytesWritten = 0;
+        if (totalBytesWritten != expectedByteCount)
+            ThrowHelper.ThrowInvalidOperationException($"Bytes written ({totalBytesWritten}) and expected byte count ({expectedByteCount}) don't match.");
     }
+
+    internal ValueTask StartWrite(bool async, in PgValueBinding binding, CancellationToken cancellationToken)
+    {
+        if (binding.IsDbNullBinding)
+            ThrowHelper.ThrowArgumentException("Binding context cannot be for a DbNull.", nameof(binding));
+
+        var bufferRequirement = binding.BufferRequirement;
+        var size = binding.Size.GetValueOrDefault();
+        _current = new ValueMetadata
+        {
+            Format = binding.DataFormat,
+            BufferRequirement = bufferRequirement,
+            Size = size,
+            // WriteState is generally null, checking for null and showing the null literal to the JIT allows us to skip the write barrier if so.
+            WriteState = binding.WriteState is null ? null : binding.WriteState
+        };
+
+        return ShouldFlush(BufferRequirements.GetMinimumBufferByteCount(bufferRequirement, size.GetValueOrDefault()))
+            ? Flush(async, cancellationToken)
+            : new();
+    }
+
+    internal void EndWrite(Size expectedByteCount)
+        => CommitAndResetTotal(expectedByteCount.GetValueOrDefault());
 
     public ValueMetadata Current => _current;
-    internal Size CurrentBufferRequirement => _current.BufferRequirement;
-
-    // When we don't know the size during writing we're using the writer buffer as a sizing mechanism.
-    internal bool BufferingWrite => Current.Size.Kind is SizeKind.Unknown;
 
     // This method lives here to remove the chances oids will be cached on converters inadvertently when data type names should be used.
     // Such a mapping (for instance for array element oids) should be done per operation to ensure it is done in the context of a specific backend.
@@ -273,19 +299,56 @@ public sealed class PgWriter
 
     public void WriteChars(ReadOnlySpan<char> data, Encoding encoding)
     {
+        if (encoding.CodePage == Encoding.UTF8.CodePage)
+        {
+            var fallback = encoding.EncoderFallback;
+            // We can only emulate these well known fallbacks in the fast path.
+            if (EncoderFallback.ExceptionFallback.Equals(fallback) || EncoderFallback.ReplacementFallback.Equals(fallback))
+            {
+                Utf8Core(data, replace: !EncoderFallback.ExceptionFallback.Equals(fallback), scalarMaxByteCount: 4);
+                return;
+            }
+        }
+
         // If we have more chars than bytes remaining we can immediately go to the slow path.
         if (data.Length <= Remaining)
         {
             // If not, it's worth a shot to see if we can convert in one go.
-            var encodedLength = encoding.GetByteCount(data);
-            if (!ShouldFlush(encodedLength))
+            if (!ShouldFlush(encoding.GetMaxByteCount(data.Length)) || !ShouldFlush(encoding.GetByteCount(data)))
             {
                 var count = encoding.GetBytes(data, Span);
                 Advance(count);
                 return;
             }
         }
+
         Core(data, encoding);
+
+        void Utf8Core(ReadOnlySpan<char> data, bool replace, int scalarMaxByteCount)
+        {
+            while (true)
+            {
+                var status = Utf8.FromUtf16(data, Span, out var charsRead, out var bytesWritten, replaceInvalidSequences: replace, isFinalBlock: true);
+                Advance(bytesWritten);
+
+                switch (status)
+                {
+                case OperationStatus.DestinationTooSmall:
+                    Flush();
+                    Ensure(scalarMaxByteCount);
+                    data = data.Slice(charsRead);
+                    break;
+                case OperationStatus.InvalidData:
+                    ThrowEncoderFallbackException();
+                    break;
+                default:
+                    return;
+                }
+            }
+
+            static void ThrowEncoderFallbackException()
+                => throw new EncoderFallbackException("Unable to translate Unicode character to specified code page");
+        }
 
         void Core(ReadOnlySpan<char> data, Encoding encoding)
         {
@@ -298,7 +361,7 @@ public sealed class PgWriter
                 if (ShouldFlush(minBufferSize))
                     Flush();
                 Ensure(minBufferSize);
-                encoder.Convert(data, Span, flush: data.Length <= Span.Length, out var charsUsed, out var bytesUsed, out completed);
+                encoder.Convert(data, Span, flush: true, out var charsUsed, out var bytesUsed, out completed);
                 data = data.Slice(charsUsed);
                 Advance(bytesUsed);
             } while (!completed);
@@ -307,13 +370,20 @@ public sealed class PgWriter
 
     public ValueTask WriteCharsAsync(ReadOnlyMemory<char> data, Encoding encoding, CancellationToken cancellationToken = default)
     {
+        if (encoding.CodePage == Encoding.UTF8.CodePage)
+        {
+            var fallback = encoding.EncoderFallback;
+            // We can only emulate these well known fallbacks in the fast path.
+            if (EncoderFallback.ExceptionFallback.Equals(fallback) || EncoderFallback.ReplacementFallback.Equals(fallback))
+                return Utf8Core(data, replace: !EncoderFallback.ExceptionFallback.Equals(fallback), scalarMaxByteCount: 4, cancellationToken);
+        }
+
         var dataSpan = data.Span;
         // If we have more chars than bytes remaining we can immediately go to the slow path.
         if (data.Length <= Remaining)
         {
             // If not, it's worth a shot to see if we can convert in one go.
-            var encodedLength = encoding.GetByteCount(dataSpan);
-            if (!ShouldFlush(encodedLength))
+            if (!ShouldFlush(encoding.GetMaxByteCount(data.Length)) || !ShouldFlush(encoding.GetByteCount(dataSpan)))
             {
                 var count = encoding.GetBytes(dataSpan, Span);
                 Advance(count);
@@ -322,6 +392,33 @@ public sealed class PgWriter
         }
 
         return Core(data, encoding, cancellationToken);
+
+        async ValueTask Utf8Core(ReadOnlyMemory<char> data, bool replace, int scalarMaxByteCount, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                var status = Utf8.FromUtf16(data.Span, Span, out var charsRead, out var bytesWritten, replaceInvalidSequences: replace,
+                    isFinalBlock: true);
+                Advance(bytesWritten);
+
+                switch (status)
+                {
+                case OperationStatus.DestinationTooSmall:
+                    await FlushAsync(cancellationToken).ConfigureAwait(false);
+                    Ensure(scalarMaxByteCount);
+                    data = data.Slice(charsRead);
+                    break;
+                case OperationStatus.InvalidData:
+                    ThrowEncoderFallbackException();
+                    break;
+                default:
+                    return;
+                }
+            }
+
+            static void ThrowEncoderFallbackException()
+                => throw new EncoderFallbackException("Unable to translate Unicode character to specified code page");
+        }
 
         async ValueTask Core(ReadOnlyMemory<char> data, Encoding encoding, CancellationToken cancellationToken)
         {
@@ -334,7 +431,7 @@ public sealed class PgWriter
                 if (ShouldFlush(minBufferSize))
                     await FlushAsync(cancellationToken).ConfigureAwait(false);
                 Ensure(minBufferSize);
-                encoder.Convert(data.Span, Span, flush: data.Length <= Span.Length, out var charsUsed, out var bytesUsed, out completed);
+                encoder.Convert(data.Span, Span, flush: true, out var charsUsed, out var bytesUsed, out completed);
                 data = data.Slice(charsUsed);
                 Advance(bytesUsed);
             } while (!completed);
@@ -384,6 +481,7 @@ public sealed class PgWriter
             }
         }
     }
+
     /// <summary>
     /// Gets a <see cref="Stream"/> that can be used to write to the underlying buffer.
     /// </summary>
@@ -391,11 +489,6 @@ public sealed class PgWriter
     /// <returns>The stream.</returns>
     public Stream GetStream(bool allowMixedIO = false)
         => new PgWriterStream(this, allowMixedIO);
-
-    public bool ShouldFlush(Size bufferRequirement)
-        => ShouldFlush(bufferRequirement is { Kind: SizeKind.UpperBound }
-            ? Math.Min(Current.Size.Value, bufferRequirement.Value)
-            : bufferRequirement.GetValueOrDefault());
 
     public bool ShouldFlush(int byteCount) => Remaining < byteCount && FlushMode is not FlushMode.None;
 
@@ -454,10 +547,10 @@ public sealed class PgWriter
     {
         Debug.Assert(bufferRequirement != -1);
 
-        // ShouldFlush depends on the current size for upper bound requirements, so we must set it beforehand.
+        var bufferRequirementByteCount = BufferRequirements.GetMinimumBufferByteCount(bufferRequirement, byteCount);
         _current = new() { Format = _current.Format, Size = byteCount, BufferRequirement = bufferRequirement, WriteState = state };
 
-        if (ShouldFlush(bufferRequirement))
+        if (ShouldFlush(bufferRequirementByteCount))
             return Core(async, cancellationToken);
 
         return new(new NestedWriteScope());

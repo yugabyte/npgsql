@@ -1,21 +1,23 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Npgsql.BackendMessages;
-using Npgsql.Internal;
-using Npgsql.PostgresTypes;
-using Npgsql.Util;
-using static Npgsql.Util.Statics;
+using YBNpgsql.BackendMessages;
+using YBNpgsql.Internal;
+using YBNpgsql.Internal.Postgres;
+using YBNpgsql.PostgresTypes;
+using YBNpgsql.Util;
+using static YBNpgsql.Util.Statics;
 
 // ReSharper disable StringLiteralTypo
 // ReSharper disable CommentTypo
 
-namespace Npgsql;
+namespace YBNpgsql;
 
 /// <summary>
 /// The default implementation of <see cref="INpgsqlDatabaseInfoFactory"/>, for standard PostgreSQL databases..
@@ -23,10 +25,10 @@ namespace Npgsql;
 sealed class PostgresDatabaseInfoFactory : INpgsqlDatabaseInfoFactory
 {
     /// <inheritdoc />
-    public async Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+    public async Task<NpgsqlDatabaseInfo?> Load(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
         var db = new PostgresDatabaseInfo(conn);
-        await db.LoadPostgresInfo(conn, timeout, async).ConfigureAwait(false);
+        await db.LoadPostgresInfo(conn, timeout, async, cancellationToken).ConfigureAwait(false);
         Debug.Assert(db.LongVersion != null);
         return db;
     }
@@ -62,7 +64,10 @@ class PostgresDatabaseInfo : NpgsqlDatabaseInfo
     // Note that UNLISTEN is only needed for the reset message, but those don't get generated for Redshift anyway because e.g. DISCARD
     // isn't supported there either. So the IsRedshift check isn't actually used, but is here for completeness.
     /// <inheritdoc />
-    public override bool SupportsUnlisten => Version.IsGreaterOrEqual(6, 4) && !IsRedshift;
+    public override bool SupportsUnlisten => false;
+
+    /// <inheritdoc />
+    public override bool SupportsAdvisoryLocks => false;
 
     /// <summary>
     /// True if the 'pg_enum' table includes the 'enumsortorder' column; otherwise, false.
@@ -79,7 +84,7 @@ class PostgresDatabaseInfo : NpgsqlDatabaseInfo
     public virtual bool HasTypeCategory => Version.IsGreaterOrEqual(8, 4);
 
     internal PostgresDatabaseInfo(NpgsqlConnector conn)
-        : base(conn.Host!, conn.Port, conn.Database!, conn.PostgresParameters["server_version"])
+        : base(conn.Host, conn.Port, conn.Database!, conn.PostgresParameters["server_version"])
         => _connectionLogger = conn.LoggingConfiguration.ConnectionLogger;
 
     private protected PostgresDatabaseInfo(string host, int port, string databaseName, string serverVersion)
@@ -92,16 +97,20 @@ class PostgresDatabaseInfo : NpgsqlDatabaseInfo
     /// <param name="conn">The database connection.</param>
     /// <param name="timeout">The timeout while loading types from the backend.</param>
     /// <param name="async">True to load types asynchronously.</param>
+    /// <param name="cancellationToken">An optional token to cancel the asynchronous operation. The default value is <see cref="CancellationToken.None"/>.</param>
     /// <returns>
     /// A task representing the asynchronous operation.
     /// </returns>
-    internal async Task LoadPostgresInfo(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+    internal async Task LoadPostgresInfo(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async, CancellationToken cancellationToken)
     {
-        HasIntegerDateTimes =
-            conn.PostgresParameters.TryGetValue("integer_datetimes", out var intDateTimes) &&
-            intDateTimes == "on";
+        using (conn.StartUserAction(ConnectorState.Executing, cancellationToken))
+        {
+            HasIntegerDateTimes =
+                conn.PostgresParameters.TryGetValue("integer_datetimes", out var intDateTimes) &&
+                intDateTimes == "on";
 
-        _types = await LoadBackendTypes(conn, timeout, async).ConfigureAwait(false);
+            _types = await LoadBackendTypes(conn, timeout, async).ConfigureAwait(false);
+        }
     }
 
     const string BuiltinSchemaListSqlFragment = "'pg_catalog', 'information_schema', 'pg_toast'";
@@ -149,8 +158,8 @@ FROM (
 ) AS t
 JOIN pg_namespace AS ns ON (ns.oid = typnamespace)
 WHERE
-    {(schemaListSqlFragment is not null ? $"(ns.nspname IN ({BuiltinSchemaListSqlFragment}{(schemaListSqlFragment.Length > 0 ? $", {schemaListSqlFragment}" : "")}){(hasTypeCategory ? " OR typcategory = 'U'" : "" )}) AND (" : "(")}
-    typtype IN ('b', 'r', 'm', 'e', 'd') OR -- Base, range, multirange, enum, domain
+    {(schemaListSqlFragment is not null ? $"(ns.nspname IN ({schemaListSqlFragment}){(hasTypeCategory ? " OR typcategory = 'U'" : "" )}) AND " : "")}
+    (typtype IN ('b', 'r', 'm', 'e', 'd') OR -- Base, range, multirange, enum, domain
     (typtype = 'c' AND {(loadTableComposites ? $"ns.nspname NOT IN ({BuiltinSchemaListSqlFragment})" : "relkind='c'")}) OR -- User-defined free-standing composites (not table composites) by default
     (typtype = 'p' AND typname IN ('record', 'void', 'unknown')) OR -- Some special supported pseudo-types
     (typtype = 'a' AND (  -- Array of...
@@ -178,17 +187,19 @@ JOIN pg_class AS cls ON (cls.oid = typ.typrelid)
 JOIN pg_attribute AS att ON (att.attrelid = typ.typrelid)
 WHERE
   (typ.typtype = 'c' AND {(loadTableComposites ? $"ns.nspname NOT IN ({BuiltinSchemaListSqlFragment})" : "cls.relkind='c'")}) AND
-  {(schemaListSqlFragment is not null ? $"(ns.nspname IN ({BuiltinSchemaListSqlFragment}{(schemaListSqlFragment.Length > 0 ? $", {schemaListSqlFragment}" : "")})) AND " : "")}
+  {(schemaListSqlFragment is not null ? $"(ns.nspname IN ({schemaListSqlFragment})) AND " : "")}
   attnum > 0 AND     -- Don't load system attributes
   NOT attisdropped
 ORDER BY typ.oid, att.attnum;";
 
-    static string GenerateLoadEnumFieldsQuery(bool withEnumSortOrder)
+    static string GenerateLoadEnumFieldsQuery(bool withEnumSortOrder, string? schemaListSqlFragment)
         => $@"
 -- Load enum fields
-SELECT pg_type.oid, enumlabel
+SELECT typ.oid, enumlabel
 FROM pg_enum
-JOIN pg_type ON pg_type.oid=enumtypid
+JOIN pg_type AS typ ON typ.oid = enumtypid
+JOIN pg_namespace AS ns ON ns.oid = typ.typnamespace
+{(schemaListSqlFragment is not null ? $"WHERE (ns.nspname IN ({schemaListSqlFragment}))" : "")}
 ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
 
     /// <summary>
@@ -202,26 +213,22 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
     /// </returns>
     /// <exception cref="TimeoutException" />
     /// <exception cref="ArgumentOutOfRangeException">Unknown typtype for type '{internalName}' in pg_type: {typeChar}.</exception>
-    internal async Task<List<PostgresType>> LoadBackendTypes(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
+    async Task<List<PostgresType>> LoadBackendTypes(NpgsqlConnector conn, NpgsqlTimeout timeout, bool async)
     {
         var versionQuery = "SELECT version();";
         var typeLoading = conn.DataSource.Configuration.TypeLoading;
         var loadTableComposites = typeLoading.LoadTableComposites;
 
-        // Escape the schemas configured by the user, we need these as literals to be used in an IN() operator, and we cannot use parameters.
-        // Add an opening quote, escape any quotes in the schema, and add a closing quote.
+        // Quote the schemas configured by the user, we need these as literals to be used in an IN() operator, and we cannot use parameters.
         string? schemaListSqlFragment = null;
         if (typeLoading.TypeLoadingSchemas is not null)
         {
-            var builder = new StringBuilder();
+            var builder = new StringBuilder(BuiltinSchemaListSqlFragment);
             for (var i = 0; i < typeLoading.TypeLoadingSchemas.Length; i++)
             {
-                if (i > 0)
-                    builder.Append(", ");
+                builder.Append(", ");
                 var schema = typeLoading.TypeLoadingSchemas[i];
-                builder.Append('\'');
-                builder.Append(EscapeLiteral(schema));
-                builder.Append('\'');
+                builder.AppendQuotedLiteral(schema, replicationParser: false);
             }
 
             schemaListSqlFragment = builder.ToString();
@@ -230,7 +237,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
         var loadTypesQuery = GenerateLoadTypesQuery(SupportsRangeTypes, SupportsMultirangeTypes, loadTableComposites, schemaListSqlFragment, HasTypeCategory);
         var loadCompositeTypesQuery = GenerateLoadCompositeTypesQuery(loadTableComposites, schemaListSqlFragment);
         var loadEnumFieldsQuery = SupportsEnumTypes
-            ? GenerateLoadEnumFieldsQuery(HasEnumSortOrder)
+            ? GenerateLoadEnumFieldsQuery(HasEnumSortOrder, schemaListSqlFragment)
             : string.Empty;
 
         timeout.CheckAndApply(conn);
@@ -522,7 +529,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
             switch (postgresTypeDefinition.Type)
             {
             case 'b': // Normal base type
-                var baseType = new PostgresBaseType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID);
+                var baseType = new PostgresBaseType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID);
                 byOID[baseType.OID] = baseType;
                 return true;
 
@@ -536,7 +543,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
                     return false;
                 }
 
-                var arrayType = new PostgresArrayType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID, elementPostgresType);
+                var arrayType = new PostgresArrayType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID, elementPostgresType);
                 byOID[arrayType.OID] = arrayType;
                 return true;
             }
@@ -551,7 +558,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
                     return false;
                 }
 
-                var rangeType = new PostgresRangeType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID, subtypePostgresType);
+                var rangeType = new PostgresRangeType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID, subtypePostgresType);
                 byOID[rangeType.OID] = rangeType;
                 return true;
             }
@@ -572,17 +579,17 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
                     return false;
                 }
 
-                var multirangeType = new PostgresMultirangeType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID, rangePostgresType);
+                var multirangeType = new PostgresMultirangeType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID, rangePostgresType);
                 byOID[multirangeType.OID] = multirangeType;
                 return true;
 
             case 'e': // Enum
-                var enumType = new PostgresEnumType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID);
+                var enumType = new PostgresEnumType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID);
                 byOID[enumType.OID] = enumType;
                 return true;
 
             case 'c': // Composite
-                var compositeType = new PostgresCompositeType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID);
+                var compositeType = new PostgresCompositeType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID);
                 byOID[compositeType.OID] = compositeType;
                 return true;
 
@@ -595,7 +602,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
                     return false;
                 }
 
-                var domainType = new PostgresDomainType(postgresTypeDefinition.Namespace, postgresTypeDefinition.Name, postgresTypeDefinition.OID, basePostgresType, postgresTypeDefinition.NotNull);
+                var domainType = new PostgresDomainType(postgresTypeDefinition.DataTypeName, postgresTypeDefinition.OID, basePostgresType, postgresTypeDefinition.NotNull);
                 byOID[domainType.OID] = domainType;
                 return true;
 
@@ -609,4 +616,7 @@ ORDER BY oid{(withEnumSortOrder ? ", enumsortorder" : "")};";
     }
 }
 
-readonly record struct PostgresTypeDefinition(string Namespace, uint OID, string Name, char Type, bool NotNull, uint ElemTypeOID);
+readonly record struct PostgresTypeDefinition(string Namespace, uint OID, string Name, char Type, bool NotNull, uint ElemTypeOID)
+{
+    public DataTypeName DataTypeName => DataTypeName.CreateFullyQualifiedName(Namespace + "." + Name);
+}
